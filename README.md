@@ -47,6 +47,25 @@ It was developed and tested on one dongle in one car (Jeep Wrangler, Uconnect 8.
 units should work with CatPlay, but they are untested with this kit. The screens are drawn at 988×554, and
 CatPlay scales them to fit.
 
+## Easiest: install from a USB stick (stock dongles)
+
+> **New in 0.3.0 and not yet tested on a real dongle.** It has been tested under ARM emulation, where it builds
+> exactly the same BattleCat as the computer build. The ready-to-copy zip will be added to the release once it
+> has worked on a real dongle.
+
+No computer setup, no SSH: a stock U2W installs BattleCat from a FAT32 stick through Carlinkit's own updater.
+1. Copy everything in `BattleCat-USB-<version>.zip` to the top of a FAT32 stick (40 MB free).
+2. Power the dongle from a charger (not the car), wait a minute, plug the stick into its second USB port.
+3. Wait about 5 minutes (green light blinking). It saves a full backup of your dongle onto the stick and checks
+   it, builds BattleCat from your dongle's own firmware (your identity and hotspot settings stay), writes it,
+   reads every part back and restarts. Any problem before writing: red light, nothing changed, log on the stick.
+4. To go back: put an empty `battlecat/RESTORE.txt` on that stick and plug it into the BattleCat dongle. It only
+   uses the backup made from that dongle.
+
+The zip's `README.txt` has the full steps. How it works: `usb/once.sh` (inside the encrypted
+`U2W_AUTOKIT_Update.img`, made with ludwig-v's `FirmwareU2W.sh`) hands over to `usb/install.sh` on the stick.
+Maintainers make the zip with `usb/make_usb_update.sh <stock dump> <kit image from that dump> <ludwig clone>`.
+
 ## Risks, in plain words
 
 - Flashing replaces the bootloader, kernel and root file system. A failed or interrupted flash can leave the

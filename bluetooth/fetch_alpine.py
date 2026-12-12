@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Fetch BlueZ 5 bluetoothd + dbus-daemon and exactly the shared libraries they need from Alpine armv7 packages.
-  fetch_alpine.py <alpine-version> <dl-cache-dir> <out-dir>
-out-dir gets bluetoothd, dbus-daemon, lib/ (ld-musl + libraries) and versions.txt. Needs arm-linux-gnueabi-readelf."""
+"""Fetch programs and exactly the shared libraries they need from Alpine armv7 packages.
+  fetch_alpine.py <alpine-version> <dl-cache-dir> <out-dir> [package:path-in-package=name ...]
+Default programs: BlueZ 5 bluetoothd + dbus-daemon. out-dir gets the programs, lib/ (ld-musl + libraries) and
+versions.txt. Needs arm-linux-gnueabi-readelf."""
 import io, os, re, subprocess, sys, tarfile, urllib.request
 ver, dl, out = sys.argv[1:4]
+progs = [a.split(":", 1)[0:1] + a.split(":", 1)[1].split("=") for a in sys.argv[4:]] or \
+    [["bluez", "usr/lib/bluetooth/bluetoothd", "bluetoothd"], ["dbus", "usr/bin/dbus-daemon", "dbus-daemon"]]
 M = f"https://dl-cdn.alpinelinux.org/alpine/v{ver}/main/armv7"
 os.makedirs(dl, exist_ok=True); os.makedirs(os.path.join(out, "lib"), exist_ok=True)
 def get(name):
@@ -40,15 +43,16 @@ def read(name):
 def needed(path):
     r = subprocess.run(["arm-linux-gnueabi-readelf", "-d", path], capture_output=True, text=True).stdout
     return re.findall(r"\(NEEDED\).*\[(.+)\]", r)
-unpack("bluez"); unpack("dbus"); unpack("musl")
-for name, target in (("usr/lib/bluetooth/bluetoothd", "bluetoothd"), ("usr/bin/dbus-daemon", "dbus-daemon")):
+for pkg, _, _ in progs: unpack(pkg)
+unpack("musl")
+for _, name, target in progs:
     open(os.path.join(out, target), "wb").write(read(name))
 open(os.path.join(out, "lib/ld-musl-armhf.so.1"), "wb").write(read("ld-musl-armhf.so.1"))
-todo = [os.path.join(out, "bluetoothd"), os.path.join(out, "dbus-daemon")]
+todo = [os.path.join(out, t) for _, _, t in progs]
 while todo:
     for lib in needed(todo.pop()):
         dst = os.path.join(out, "lib", lib)
         if lib.startswith(("libc.musl", "ld-musl")) or os.path.exists(dst): continue
         unpack(so[lib]); open(dst, "wb").write(read(lib)); todo.append(dst)
 open(os.path.join(out, "versions.txt"), "w").write("".join(f"{p}-{pkgs[p]}\n" for p in sorted(used)))
-print("bluetooth kit:", " ".join(sorted(os.listdir(os.path.join(out, "lib")))))
+print("alpine kit:", " ".join(sorted(os.listdir(os.path.join(out, "lib")))))
