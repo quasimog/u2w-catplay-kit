@@ -49,9 +49,10 @@ CatPlay scales them to fit.
 
 ## Easiest: install from a USB stick (stock dongles)
 
-> **New in 0.3.0 and not yet tested on a real dongle.** It has been tested under ARM emulation, where it builds
-> exactly the same BattleCat as the computer build. The ready-to-copy zip will be added to the release once it
-> has worked on a real dongle.
+> **Tested on a real U2W (2026-12-12):** from stock 2023.10.31.1425, the stick installed BattleCat in about
+> 2 minutes (every part read back and checked), it worked in a Jeep Wrangler, and `RESTORE.txt` put the stock
+> firmware back from the stick's backup. Under ARM emulation it builds exactly the same BattleCat as the
+> computer build.
 
 No computer setup, no SSH: a stock U2W installs BattleCat from a FAT32 stick through Carlinkit's own updater.
 1. Copy everything in `BattleCat-USB-<version>.zip` to the top of a FAT32 stick (40 MB free).

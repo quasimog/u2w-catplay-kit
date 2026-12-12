@@ -23,7 +23,7 @@ ID=$(B md5sum /etc/uuid_sign | B cut -c1-8)
 BK=$(B ls $S/backup-*-$ID.bin 2>/dev/null | B tail -1)
 [ -n "$BK" ] || stop "no backup from THIS dongle on the stick (looked for battlecat/backup-*-$ID.bin)"
 [ "$(B stat -c %s $BK)" = 16777216 ] || stop "$(B basename $BK) is not a whole 16 MB backup"
-[ "$(B dd if=$BK bs=1 skip=3670016 count=2 2>/dev/null | B od -An -tx1 | B tr -d ' \n')" = 8519 ] || stop "$(B basename $BK) has no file system where one should be"
+[ "$(B dd if=$BK bs=65536 skip=56 count=1 2>/dev/null | B head -c 2 | B hexdump -v -e '1/1 "%02x"')" = 8519 ] || stop "$(B basename $BK) has no file system where one should be"
 say "using $(B basename $BK)"
 
 for p in blackbox.sh thermal_guard.sh idle_tune.sh check_log_size.sh bench_mode.sh catplay_run.sh; do

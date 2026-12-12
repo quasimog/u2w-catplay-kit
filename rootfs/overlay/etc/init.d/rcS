@@ -14,6 +14,8 @@ echo "---------------Start mdev-------------"
 echo /sbin/mdev>/proc/sys/kernel/hotplug
 mdev -s
 test -x /script/hotplug.sh && echo /script/hotplug.sh > /proc/sys/kernel/hotplug
+# BattleCat: the second USB port is a host, so a USB stick there is seen (U2W.sh, battlecat/RESTORE.txt)
+echo host > /sys/class/usb_role/ci_hdrc.0-role-switch/role 2>/dev/null
 test -x /script/early_stamp.sh && /script/early_stamp.sh
 echo "-------------up network--------------"
 ifconfig lo up

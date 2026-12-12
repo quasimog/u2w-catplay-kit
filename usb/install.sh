@@ -35,6 +35,7 @@ stop() {  # stop before anything was written: say why, show red, restart into th
 }
 
 say "==== BattleCat USB installer $(B cat $S/VERSION 2>/dev/null)"
+[ -n "$BC_TEST" ] || B killall -9 colorLightDaemon 2>/dev/null   # Carlinkit's light program blinks too: the light is ours from here
 blink_start
 
 # ---- 1. checks ----
