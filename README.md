@@ -63,12 +63,11 @@ CatPlay scales them to fit.
 
 - Root SSH to your dongle. A stock dongle doesn't have it, so install ludwig-v's custom firmware first
   (see his repository). Alternatively, use a SPI clip and a programmer.
-- A computer with Docker (Docker Desktop on a Mac works) and about 15 GB free.
-- Clones of these two projects:
-  ```bash
-  git clone https://github.com/catplay-labs/catplay
-  git clone https://github.com/ludwig-v/wireless-carplay-dongle-reverse-engineering
-  ```
+- A computer with Docker (Docker Desktop on a Mac works) and about 2 GB free.
+- This kit: `git clone https://github.com/quasimog/u2w-catplay-kit && cd u2w-catplay-kit`
+
+That's all. The ready-built parts (kernel, CatPlay, Bluetooth, screens and ludwig-v's image tool, about 10 MB)
+are downloaded by the build from this kit's GitHub release, and their checksum is checked.
 
 ## Steps
 
@@ -77,11 +76,12 @@ CatPlay scales them to fit.
    tools/dump.sh my_u2w_full.bin
    ```
    Set `DONGLE=root@<ip>` and `SSH_OPTS="-i <key>"` if yours differ from the default `root@192.168.50.2`.
-2. Build. The first build takes about an hour, because it compiles a kernel, CatPlay (Rust) and OpenSSL.
+2. Build your image. It takes about a minute (a few more the first time, while Docker gets its tools).
    ```bash
-   ./build.sh --dump my_u2w_full.bin --catplay ../catplay --ludwig ../wireless-carplay-dongle-reverse-engineering
+   ./build.sh --dump my_u2w_full.bin
    ```
-   The output is `build/out/u2w-catplay-<version>.bin` plus its `.sha256`.
+   The output is `build/out/u2w-catplay-<version>.bin` plus its `.sha256`. It is made from your dump, so it
+   keeps your dongle's identity: don't share it.
 3. Do a dry run. It copies the image and checks everything on the dongle, but writes nothing.
    ```bash
    tools/flash.sh dry build/out/u2w-catplay-<version>.bin
@@ -96,6 +96,20 @@ CatPlay scales them to fit.
    **BattleCat**. If the phone still lists the dongle's old name, choose "Forget This Device" first: the old
    pairing keys are gone. The car screen shows a pairing code: check it matches the iPhone, then tap the car screen. To choose another name, build
    with `KIT_BT_NAME="My Name" ./build.sh ...`, or edit `/etc/bluetooth_name` on the dongle and restart it.
+
+## Building every part from source
+
+If you'd rather not use the ready-built parts, clone CatPlay and ludwig-v's repository and give both to the
+build. It compiles the kernel, CatPlay (Rust) and OpenSSL, takes about an hour and needs about 15 GB.
+```bash
+git clone https://github.com/catplay-labs/catplay
+git clone https://github.com/ludwig-v/wireless-carplay-dongle-reverse-engineering
+./build.sh --dump my_u2w_full.bin --catplay catplay --ludwig wireless-carplay-dongle-reverse-engineering
+```
+A full build also writes the parts file (`build/out/battlecat-parts-<version>.tar.gz`, made by
+`tools/make_parts.sh`); that is how the release file is made. A custom Bluetooth name (`KIT_BT_NAME`) is
+shown on the loading screen only with a full build; the quick build uses it for Bluetooth but its screen says
+BattleCat.
 
 ## Going back
 
@@ -116,7 +130,10 @@ works the same way.
 ## Credits and licences
 
 - CatPlay © ninja- / catplay-labs. Kit patches to CatPlay are offered back upstream. CatPlay has no published
-  licence, so this kit contains only patches to it, never its code or binaries.
+  licence. The ready-built parts in the release include a CatPlay program built from its source with this
+  kit's patches. We've asked the author about this (catplay-labs/catplay#79) and will take it down if asked.
+- The release's parts file also holds ludwig-v's image tool (GPL-3.0, licence included) and BlueZ/D-Bus from
+  Alpine Linux packages. Its `SOURCES.txt` says where each part comes from.
 - Linux kernel port © ludwig-v and contributors, GPL-2.0. Kernel patches in `kernel/` are GPL-2.0.
 - `kernel/apply-bundle.py` is from rctphone's [carlinkit-entware](https://github.com/rctphone/carlinkit-entware), GPL-2.0.
 - Exo 2 font: SIL Open Font License.
