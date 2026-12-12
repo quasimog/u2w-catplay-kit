@@ -49,6 +49,8 @@ if [ $FULL = 0 ]; then
   mkdir -p "$B/dl" "$B/out"; B=$(cd "$B" && pwd)
   step "1/3 tool image"
   docker build -q -t $KIMG "$KIT/docker" >/dev/null
+  docker run --rm -v "$KIT":/kit:ro $KIMG test -f /kit/build.sh || { echo "Docker can't see the folder $KIT." \
+    "Move the kit under your home folder, or add its folder in Docker Desktop: Settings > Resources > File sharing." >&2; exit 1; }
   step "2/3 ready-built parts"
   read -r PURL PSHA < "$KIT/PARTS"
   if [ -z "$PARTS" ]; then PARTS="$B/dl/$(basename "$PURL")"; [ -s "$PARTS" ] || curl -fL --retry 3 -o "$PARTS" "$PURL"; fi
