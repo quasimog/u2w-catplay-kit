@@ -1,0 +1,31 @@
+From 03fbd9be946754cba79e55702c8c5e8220ea43e9 Mon Sep 17 00:00:00 2001
+From: Trai Guzie <32350372+quasimog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:20:25 -0500
+Subject: [PATCH 6/8] prod_gadget: reconcile the car side before the phone side
+
+The phone side (rx) can spend seconds in Bluetooth start-up on a slow
+board, delaying the car side (tx) behind it; once the Jeep's CarPlay
+offer went unanswered as a result. tx steps are quick, so run them first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ c2a/catplay_c2a/src/prod_gadget.rs | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/c2a/catplay_c2a/src/prod_gadget.rs b/c2a/catplay_c2a/src/prod_gadget.rs
+index bdd3853..93e4ed3 100644
+--- a/c2a/catplay_c2a/src/prod_gadget.rs
++++ b/c2a/catplay_c2a/src/prod_gadget.rs
+@@ -188,9 +188,11 @@ impl Reconcilable for ProdGadget {
+     }
+ 
+     async fn render(&mut self, prev: LocalStatus, update: Instant) -> LocalStatus {
++        // Car side (tx) first: its steps are quick, while the phone side (rx) can sit for seconds in Bluetooth
++        // start-up; with rx first, the car's CarPlay offer could go unanswered.
++        let _ = self.tx.reconcile().await;
+         let _ = self.rx.reconcile().await;
+         // let _ = self.rx_usb.reconcile().await;
+-        let _ = self.tx.reconcile().await;
+ 
+         let Ok(_status) = prev.as_ref() else {
+             let err = prev.err().unwrap();

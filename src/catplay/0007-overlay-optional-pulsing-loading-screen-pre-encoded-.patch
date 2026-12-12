@@ -1,0 +1,690 @@
+From 4359bd3cf40d8b34f8df584e0d40a9cdc3919edc Mon Sep 17 00:00:00 2001
+From: Trai Guzie <32350372+quasimog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:50:29 -0500
+Subject: [PATCH 7/8] overlay: optional pulsing loading screen (pre-encoded
+ H.264 loop)
+
+If /var/lib/catplay/catplay_pulse.loop exists, the WaitingForConnection
+overlay plays it instead of the still frame. The loop is one IDR plus P
+frames from CatPlay's own x264 setup (loop mode), with the P slices
+rewritten to the same CarPlay SPS contract as the IDR; it must be encoded
+at QP 26 so its SPS/PPS are byte-identical to the still screen's. The
+loop ends on its keyframe before the iPhone picture takes over.
+
+Tool: catplay_c2a --bc-encode-loop <jpeg dir> <out> <frame ms> [qp]
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ c2a/catplay_c2a/src/lib.rs                    |   1 +
+ c2a/catplay_c2a/src/main.rs                   |   6 +
+ .../src/proxy_rpc/overlay_manager.rs          |  95 ++++++-
+ c2a/catplay_c2a/src/ui/mod.rs                 |   2 +
+ c2a/catplay_c2a/src/ui/pulse_loop.rs          | 253 ++++++++++++++++++
+ c2a/catplay_fb/src/asset_cache.rs             |   6 +
+ .../src/carplay_helpers/nal_rewriter.rs       |  90 +++++++
+ c2a/catplay_fb/src/x264.rs                    |  26 +-
+ 8 files changed, 476 insertions(+), 3 deletions(-)
+ create mode 100644 c2a/catplay_c2a/src/ui/pulse_loop.rs
+
+diff --git a/c2a/catplay_c2a/src/lib.rs b/c2a/catplay_c2a/src/lib.rs
+index 40eb89e..466062f 100644
+--- a/c2a/catplay_c2a/src/lib.rs
++++ b/c2a/catplay_c2a/src/lib.rs
+@@ -12,6 +12,7 @@ mod ui;
+ pub mod audiov2;
+ 
+ pub use config::*;
++pub use ui::bc_encode_loop_cli;
+ pub use cp_output_manager::*;
+ pub use homekit_manager::*;
+ pub use main_init::*;
+diff --git a/c2a/catplay_c2a/src/main.rs b/c2a/catplay_c2a/src/main.rs
+index 83e9fea..dc6aa1e 100644
+--- a/c2a/catplay_c2a/src/main.rs
++++ b/c2a/catplay_c2a/src/main.rs
+@@ -43,6 +43,12 @@ async fn main() {
+     #[cfg(all(feature = "jemalloc", not(target_arch = "riscv32")))]
+     disable_jemalloc_thread_cache();
+ 
++    // Pulse loop: one-off tool that makes the pulsing loading-screen loop. Does not start CatPlay.
++    let args: Vec<String> = std::env::args().collect();
++    if args.get(1).map(String::as_str) == Some("--bc-encode-loop") {
++        exit(catplay_c2a::bc_encode_loop_cli(&args[2..]));
++    }
++
+     println!("Booting!!");
+     setup_prod_logger();
+     AsyncLogger::set_async(true);
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
+index eec8560..536f8a8 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
+@@ -1,7 +1,7 @@
+ use super::proxy_screen::ScreenProxyOp;
+ use crate::{
+     proxy_rpc::OverlayPolicyDefault,
+-    ui::{UiRenderer, UiResult, UiState},
++    ui::{PULSE_LOOP_FILE, PulseLoop, UiRenderer, UiResult, UiState},
+ };
+ use catplay_carplay::{
+     carplay_rx::AirPlayReceiverHandleRef,
+@@ -40,6 +40,12 @@ pub struct OverlayManager {
+     renderer: Option<Arc<Mutex<UiRenderer>>>,
+ 
+     policy: OverlayPolicyDefault,
++
++    // Pulse loop: pulsing loading screen (pre-made loop played instead of the still frame).
++    pulse: Option<PulseLoop>,
++    pulse_tried: bool,
++    pulse_index: usize,
++    pulse_due: Option<Instant>,
+     // stream_state: ResourceTransferType,
+ }
+ 
+@@ -65,6 +71,11 @@ impl OverlayManager {
+ 
+             policy: OverlayPolicyDefault::new(),
+             lazy_screen: None,
++
++            pulse: None,
++            pulse_tried: false,
++            pulse_index: 0,
++            pulse_due: None,
+         }
+     }
+ 
+@@ -111,6 +122,7 @@ impl OverlayManager {
+     fn reset_overlay(&mut self) {
+         self.overlay_current.take();
+         self.overlay_last_keyframe.take();
++        self.pulse_due = None;
+ 
+         if let Some(iphone) = self.iphone_peer.as_mut() {
+             iphone.request_keyframe();
+@@ -157,7 +169,53 @@ impl OverlayManager {
+         }
+     }
+ 
++    /// Pulse loop: load the pulse loop once (first time the loading screen is wanted).
++    fn pulse_available(&mut self) -> bool {
++        if !self.pulse_tried {
++            self.pulse_tried = true;
++            if let Some(dir) = self.persist_dir.as_ref() {
++                self.pulse = PulseLoop::load(&dir.join(PULSE_LOOP_FILE), self.width, self.height);
++            }
++        }
++        self.pulse.is_some()
++    }
++
++    fn pulse_playing(&self) -> bool {
++        self.pulse.is_some() && self.pulse_due.is_some() && self.overlay_current == Some(UiState::WaitingForConnection)
++    }
++
++    /// Send the next loop frame when it is due. Restarts from the keyframe whenever the car needs one.
++    async fn reconcile_pulse(&mut self) {
++        let (Some(lazy_screen), Some(pulse), Some(due)) = (self.lazy_screen.as_mut(), self.pulse.as_ref(), self.pulse_due) else {
++            return;
++        };
++        let now = Instant::now();
++        let n = pulse.len();
++        if lazy_screen.needs_keyframe() && self.pulse_index % n != 0 {
++            self.pulse_index = 0;
++        } else if now < due {
++            return;
++        }
++
++        let index = self.pulse_index % n;
++        let frame = pulse.frame(index, Duration::from_millis(75));
++        match lazy_screen.push_frame(frame).await {
++            Ok(()) => self.pulse_index = (index + 1) % n,
++            Err((err, _)) => {
++                warn!("Sink rejected pulse frame {index}: {err}");
++                self.pulse_index = 0;
++            }
++        }
++        let next = due + pulse.frame_interval;
++        self.pulse_due = Some(if next <= now { now + pulse.frame_interval } else { next });
++    }
++
+     async fn reconcile_overlay_frame(&mut self) {
++        if self.pulse_playing() {
++            self.reconcile_pulse().await;
++            return;
++        }
++
+         // If last overlay was rendered before SETUP, unglitch by sending a copy of the overlay keyframe
+         // Check if we have a FIFO rendered frame to publish
+         let Some(lazy_screen) = self.lazy_screen.as_mut() else {
+@@ -210,6 +268,18 @@ impl OverlayManager {
+                 // Overlay stays inactive
+             }
+             (Some(_), None) => {
++                // Pulse loop: the loop leaves several of its own frames in the car decoder's reference
++                // memory, and the iPhone picture can refer back to slots it expects to be its own (garbled
++                // CarPlay picture in a test). End the loop on its keyframe first, so the car holds exactly
++                // one frame of ours at the hand-over, the same as with the still loading screen.
++                if self.pulse_playing()
++                    && let (Some(lazy_screen), Some(pulse)) = (self.lazy_screen.as_mut(), self.pulse.as_ref())
++                {
++                    match lazy_screen.push_frame(pulse.frame(0, Duration::from_millis(75))).await {
++                        Ok(()) => info!("Loading screen done: ended the pulse loop on its keyframe"),
++                        Err((err, _)) => warn!("Could not end the pulse loop on its keyframe: {err}"),
++                    }
++                }
+                 // Deactivate overlay and request iPhone keyframe
+                 self.clear_render_queue();
+                 self.reset_overlay();
+@@ -219,8 +289,17 @@ impl OverlayManager {
+                 // Consider repeating the keyframe or ticking the UI animation if needed.
+                 // self.overlay_current.unwrap().tick();
+             }
++            (_, Some(next)) if next == UiState::WaitingForConnection && self.pulse_available() => {
++                // Pulse loop: play the pulse loop instead of rendering the still frame.
++                self.clear_render_queue();
++                self.overlay_last_keyframe.take();
++                self.pulse_index = 0;
++                self.pulse_due = Some(Instant::now());
++                info!("Loading screen: playing the pulse loop");
++            }
+             (_, Some(next)) => {
+                 // Something new to render
++                self.pulse_due = None;
+                 self.push_overlay_queue(next);
+             }
+         }
+@@ -281,6 +360,11 @@ impl OverlayManager {
+     }
+ 
+     pub fn force_keyframe(&mut self) {
++        if self.pulse_playing() {
++            self.pulse_index = 0;
++            self.pulse_due = Some(Instant::now());
++            return;
++        }
+         if let Some(iphone) = self.iphone_peer.as_ref() {
+             iphone.request_keyframe();
+         } else if let Some(a) = self.lazy_screen.as_mut()
+@@ -296,11 +380,18 @@ impl OverlayManager {
+ 
+ impl EventSleeper for OverlayManager {
+     async fn sleep(&mut self) -> Option<EventToken> {
++        let mut wake = Instant::now() + Duration::from_millis(200);
++        if self.pulse_playing()
++            && self.lazy_screen.is_some()
++            && let Some(due) = self.pulse_due
++        {
++            wake = wake.min(due);
++        }
+         event_select!(
+             self.policy,
+             self.overlay_render_queue,
+             self.iphone_screen_rx,
+-            deadline(Instant::now() + Duration::from_millis(200))
++            deadline(wake)
+         )
+     }
+ }
+diff --git a/c2a/catplay_c2a/src/ui/mod.rs b/c2a/catplay_c2a/src/ui/mod.rs
+index 33a8a69..a2c2001 100644
+--- a/c2a/catplay_c2a/src/ui/mod.rs
++++ b/c2a/catplay_c2a/src/ui/mod.rs
+@@ -1,5 +1,7 @@
++mod pulse_loop;
+ mod ui_renderer;
+ mod ui_state;
+ 
++pub use pulse_loop::*;
+ pub use ui_renderer::*;
+ pub use ui_state::*;
+diff --git a/c2a/catplay_c2a/src/ui/pulse_loop.rs b/c2a/catplay_c2a/src/ui/pulse_loop.rs
+new file mode 100644
+index 0000000..64ed28e
+--- /dev/null
++++ b/c2a/catplay_c2a/src/ui/pulse_loop.rs
+@@ -0,0 +1,253 @@
++// Pulse loop: pulsing loading screen.
++//
++// A short pre-encoded loop (first frame IDR, the rest P frames) stored at /var/lib/catplay/catplay_pulse.loop.
++// It is made once on the dongle with CatPlay's own CarPlay-matched x264 settings:
++//     catplay_c2a --bc-encode-loop <dir with 000.jpg 001.jpg ...> <out file> <frame ms> [qp]
++// While the WaitingForConnection overlay is up, OverlayManager plays it frame by frame instead of the still.
++// If the file is missing, damaged or made for another screen size, the still loading screen is used as before.
++
++use std::{
++    path::Path,
++    time::{Duration, Instant},
++};
++
++use bytes::BytesMut;
++use catplay_carplay::video::{AvccConfig, AvccConfigExtended, EncodedVideoFrame, NalChunk, Pts};
++use catplay_fb::{H264Encoder, X264FrameBuffer, bc_decode_jpeg_rgba};
++use log::{info, warn};
++
++const MAGIC: &[u8; 8] = b"BCLOOP01";
++pub const PULSE_LOOP_FILE: &str = "catplay_pulse.loop";
++
++pub struct PulseLoop {
++    pub width: u32,
++    pub height: u32,
++    pub frame_interval: Duration,
++    sps_pps: Vec<u8>,
++    frames: Vec<Vec<u8>>,
++}
++
++fn checksum(data: &[u8]) -> u32 {
++    let mut h: u32 = 0x811c9dc5;
++    for &b in data {
++        h ^= b as u32;
++        h = h.wrapping_mul(0x01000193);
++    }
++    h
++}
++
++fn rd_u32(buf: &[u8], pos: &mut usize) -> Option<u32> {
++    let v = u32::from_le_bytes(buf.get(*pos..*pos + 4)?.try_into().ok()?);
++    *pos += 4;
++    Some(v)
++}
++
++fn rd_bytes(buf: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
++    let len = rd_u32(buf, pos)? as usize;
++    let v = buf.get(*pos..*pos + len)?.to_vec();
++    *pos += len;
++    Some(v)
++}
++
++/// Normalize one encoded picture to a single NAL with a 4-byte Annex-B start code.
++fn single_nal_4byte(data: &[u8]) -> Result<Vec<u8>, String> {
++    let body = if data.starts_with(&[0, 0, 0, 1]) {
++        &data[4..]
++    } else if data.starts_with(&[0, 0, 1]) {
++        &data[3..]
++    } else {
++        return Err("frame does not start with a start code".into());
++    };
++    if body.windows(3).any(|w| w == [0, 0, 1]) {
++        return Err("frame holds more than one NAL".into());
++    }
++    let mut out = vec![0, 0, 0, 1];
++    out.extend_from_slice(body);
++    Ok(out)
++}
++
++impl PulseLoop {
++    pub fn len(&self) -> usize {
++        self.frames.len()
++    }
++
++    pub fn load(path: &Path, width: u32, height: u32) -> Option<Self> {
++        let buf = match std::fs::read(path) {
++            Ok(buf) => buf,
++            Err(_) => {
++                info!("No pulse loop at {}: using the still loading screen", path.display());
++                return None;
++            }
++        };
++        let parsed = (|| {
++            if buf.len() < 12 || &buf[..8] != MAGIC {
++                return None;
++            }
++            let body = &buf[..buf.len() - 4];
++            let mut tail = buf.len() - 4;
++            if rd_u32(&buf, &mut tail)? != checksum(body) {
++                return None;
++            }
++            let mut pos = 8;
++            let w = rd_u32(&buf, &mut pos)?;
++            let h = rd_u32(&buf, &mut pos)?;
++            let ms = rd_u32(&buf, &mut pos)?;
++            let n = rd_u32(&buf, &mut pos)? as usize;
++            let sps_pps = rd_bytes(&buf, &mut pos)?;
++            let mut frames = Vec::with_capacity(n);
++            for _ in 0..n {
++                frames.push(rd_bytes(&buf, &mut pos)?);
++            }
++            (n >= 1 && (20..=1000).contains(&ms)).then_some(PulseLoop {
++                width: w,
++                height: h,
++                frame_interval: Duration::from_millis(ms as u64),
++                sps_pps,
++                frames,
++            })
++        })();
++        match parsed {
++            Some(lp) if lp.width == width && lp.height == height => {
++                info!(
++                    "Loaded pulse loop {}: {} frames, {} ms each, {} bytes",
++                    path.display(),
++                    lp.frames.len(),
++                    lp.frame_interval.as_millis(),
++                    buf.len()
++                );
++                Some(lp)
++            }
++            Some(lp) => {
++                warn!(
++                    "Pulse loop is {}x{} but the screen is {width}x{height}: using the still loading screen",
++                    lp.width, lp.height
++                );
++                None
++            }
++            None => {
++                warn!("Pulse loop at {} is damaged: using the still loading screen", path.display());
++                None
++            }
++        }
++    }
++
++    /// Frame `index` ready to send. Frame 0 is the keyframe and carries the stream set-up.
++    pub fn frame(&self, index: usize, latency: Duration) -> EncodedVideoFrame {
++        let data = &self.frames[index % self.frames.len()];
++        let keyframe = index % self.frames.len() == 0;
++        EncodedVideoFrame {
++            pts: Pts(Instant::now() + latency),
++            width: self.width as _,
++            height: self.height as _,
++            data: BytesMut::from(data.as_slice()),
++            config: keyframe.then(|| AvccConfigExtended {
++                hevc: false,
++                avcc: AvccConfig {
++                    nal_size_len: 4,
++                    sps_pps: BytesMut::from(self.sps_pps.as_slice()).into(),
++                },
++                video_latency: Duration::ZERO,
++                width: self.width as _,
++                height: self.height as _,
++                respect_timestamps: true,
++            }),
++            nal_offsets: Some(vec![NalChunk {
++                prefix_start: 0,
++                prefix_len: 4,
++                data_size: data.len().saturating_sub(4),
++            }]),
++            is_keyframe: Some(keyframe),
++            chacha_tag_buf: BytesMut::new(),
++            header_buf: BytesMut::new(),
++        }
++    }
++}
++
++/// `catplay_c2a --bc-encode-loop <jpeg dir> <out file> <frame ms> [qp]`. Returns the process exit code.
++pub fn bc_encode_loop_cli(args: &[String]) -> i32 {
++    match encode_loop(args) {
++        Ok(msg) => {
++            println!("{msg}");
++            0
++        }
++        Err(err) => {
++            eprintln!("bc-encode-loop failed: {err}");
++            2
++        }
++    }
++}
++
++fn encode_loop(args: &[String]) -> Result<String, String> {
++    let [dir, out, ms, rest @ ..] = args else {
++        return Err("usage: --bc-encode-loop <jpeg dir> <out file> <frame ms> [qp]".into());
++    };
++    let ms: u32 = ms.parse().map_err(|_| "bad frame ms")?;
++    let qp: i32 = rest.first().map(|q| q.parse().map_err(|_| "bad qp")).transpose()?.unwrap_or(26);
++    // The loop's SPS/PPS must be byte-identical to the still loading screen's (QP 26): some cars keep the first
++    // parameter sets of a session, and a different pic_init_qp garbles every later iPhone picture.
++    if qp != 26 {
++        eprintln!("warning: qp {qp} != 26; the loop's PPS will differ from the still screen's and may garble CarPlay");
++    }
++    let fps = (1000 / ms.max(1)).max(1) as i32;
++
++    let mut names: Vec<_> = std::fs::read_dir(dir)
++        .map_err(|e| format!("{dir}: {e}"))?
++        .filter_map(|e| e.ok())
++        .map(|e| e.path())
++        .filter(|p| p.extension().is_some_and(|x| x == "jpg"))
++        .collect();
++    names.sort();
++    if names.is_empty() {
++        return Err("no .jpg frames found".into());
++    }
++
++    let mut enc: Option<X264FrameBuffer> = None;
++    let (mut width, mut height) = (0u32, 0u32);
++    let mut frames = Vec::new();
++    for (i, name) in names.iter().enumerate() {
++        let jpg = std::fs::read(name).map_err(|e| format!("{}: {e}", name.display()))?;
++        let (w, h, rgba) = bc_decode_jpeg_rgba(&jpg).map_err(|e| format!("{}: {e}", name.display()))?;
++        if i == 0 {
++            (width, height) = (w, h);
++            enc = Some(X264FrameBuffer::new_loop(w as i32, h as i32, fps, qp).map_err(|e| e.to_string())?);
++        } else if (w, h) != (width, height) {
++            return Err(format!("{} is {w}x{h}, expected {width}x{height}", name.display()));
++        }
++        let mut out = BytesMut::new();
++        enc.as_mut().unwrap().update_rgba(&rgba, &mut out).map_err(|e| e.to_string())?;
++        frames.push(single_nal_4byte(&out).map_err(|e| format!("frame {i}: {e}"))?);
++    }
++    let mut headers = BytesMut::new();
++    enc.as_mut().unwrap().get_headers(&mut headers).map_err(|e| e.to_string())?;
++
++    let mut buf = Vec::new();
++    buf.extend_from_slice(MAGIC);
++    for v in [width, height, ms, frames.len() as u32, headers.len() as u32] {
++        buf.extend_from_slice(&v.to_le_bytes());
++    }
++    buf.extend_from_slice(&headers);
++    for f in &frames {
++        buf.extend_from_slice(&(f.len() as u32).to_le_bytes());
++        buf.extend_from_slice(f);
++    }
++    let sum = checksum(&buf);
++    buf.extend_from_slice(&sum.to_le_bytes());
++
++    let tmp = format!("{out}.tmp");
++    std::fs::write(&tmp, &buf).map_err(|e| format!("{tmp}: {e}"))?;
++    std::fs::rename(&tmp, out).map_err(|e| format!("{out}: {e}"))?;
++
++    // Also write a plain .h264 copy next to it for checking on a computer.
++    let mut plain = headers.to_vec();
++    for f in &frames {
++        plain.extend_from_slice(f);
++    }
++    let _ = std::fs::write(format!("{out}.h264"), plain);
++
++    Ok(format!(
++        "wrote {out}: {} frames {width}x{height}, {ms} ms each, qp {qp}, {} bytes (keyframe {} bytes)",
++        frames.len(),
++        buf.len(),
++        frames[0].len()
++    ))
++}
+diff --git a/c2a/catplay_fb/src/asset_cache.rs b/c2a/catplay_fb/src/asset_cache.rs
+index a43d001..9690c9e 100644
+--- a/c2a/catplay_fb/src/asset_cache.rs
++++ b/c2a/catplay_fb/src/asset_cache.rs
+@@ -139,3 +139,9 @@ impl Default for AssetCache {
+         Self::new()
+     }
+ }
++
++/// Pulse loop: decode a JPEG to (width, height, RGBA pixels). Used by the pulse-loop encoder tool.
++pub fn bc_decode_jpeg_rgba(buf: &[u8]) -> Result<(u32, u32, Vec<u8>), AssetCacheError> {
++    let img = turbojpeg::decompress(buf, PixelFormat::RGBA)?;
++    Ok((img.width as u32, img.height as u32, img.pixels))
++}
+diff --git a/c2a/catplay_fb/src/carplay_helpers/nal_rewriter.rs b/c2a/catplay_fb/src/carplay_helpers/nal_rewriter.rs
+index b0ff904..aacc1e2 100644
+--- a/c2a/catplay_fb/src/carplay_helpers/nal_rewriter.rs
++++ b/c2a/catplay_fb/src/carplay_helpers/nal_rewriter.rs
+@@ -142,6 +142,96 @@ impl CarPlayNalRewriter {
+         Ok(Self::rebuild_nal(nal, prefix_len, header, &writer.data))
+     }
+ 
++    /// Pulse loop: rewrite an x264 P slice (pulse loop) to the same CarPlay SPS contract as the IDR:
++    /// 12-bit frame_num and POC type 0 with a 13-bit LSB. `index` counts frames since the loop's IDR (IDR = 0),
++    /// so frame_num = index and POC = 2 * index (no B frames). Every other header field is copied as-is.
++    pub(crate) fn rewrite_p(nal: &[u8], index: u32) -> RewriteResult<Vec<u8>> {
++        let prefix_len = Self::annexb_prefix_len(nal)?;
++        let header = *nal
++            .get(prefix_len)
++            .ok_or(H264FrameBufferError::X264BitstreamRewrite("missing P NAL header"))?;
++        if header & 0x1f != 1 || header >> 5 == 0 {
++            return Err(H264FrameBufferError::X264BitstreamRewrite("expected reference non-IDR slice NAL"));
++        }
++
++        let rbsp = Self::remove_emulation_prevention(&nal[prefix_len + 1..]);
++        let mut reader = BitReader::new(&rbsp);
++        let mut writer = BitWriter::default();
++
++        let first_mb = reader.ue()?;
++        let slice_type = reader.ue()?;
++        let pps_id = reader.ue()?;
++        if slice_type % 5 != 0 || pps_id != 0 {
++            return Err(H264FrameBufferError::X264BitstreamRewrite("expected P slice using PPS 0"));
++        }
++        let _x264_frame_num = reader.bits(4)?;
++        writer.ue(first_mb);
++        writer.ue(slice_type);
++        writer.ue(pps_id);
++        writer.bits(index % 4096, 12);
++        writer.bits((2 * index) % 8192, 13);
++
++        // num_ref_idx_active_override_flag
++        let override_flag = reader.bit()?;
++        writer.bit(override_flag);
++        if override_flag != 0 {
++            writer.ue(reader.ue()?);
++        }
++        // ref_pic_list_modification_flag_l0
++        let modification = reader.bit()?;
++        writer.bit(modification);
++        if modification != 0 {
++            loop {
++                let idc = reader.ue()?;
++                writer.ue(idc);
++                match idc {
++                    0 | 1 | 2 => writer.ue(reader.ue()?),
++                    3 => break,
++                    _ => return Err(H264FrameBufferError::X264BitstreamRewrite("bad ref_pic_list_modification")),
++                }
++            }
++        }
++        // dec_ref_pic_marking (nal_ref_idc != 0)
++        let adaptive = reader.bit()?;
++        writer.bit(adaptive);
++        if adaptive != 0 {
++            loop {
++                let op = reader.ue()?;
++                writer.ue(op);
++                match op {
++                    0 => break,
++                    1 | 2 | 4 | 6 => writer.ue(reader.ue()?),
++                    3 => {
++                        writer.ue(reader.ue()?);
++                        writer.ue(reader.ue()?);
++                    }
++                    5 => {}
++                    _ => return Err(H264FrameBufferError::X264BitstreamRewrite("bad MMCO")),
++                }
++            }
++        }
++        // cabac_init_idc, slice_qp_delta
++        writer.ue(reader.ue()?);
++        writer.se(reader.se()?);
++        let disable_deblocking_filter_idc = reader.ue()?;
++        writer.ue(disable_deblocking_filter_idc);
++        if disable_deblocking_filter_idc != 1 {
++            writer.se(reader.se()?);
++            writer.se(reader.se()?);
++        }
++
++        while reader.pos % 8 != 0 {
++            if reader.bit()? != 1 {
++                return Err(H264FrameBufferError::X264BitstreamRewrite("invalid CABAC alignment"));
++            }
++        }
++        let cabac_start = reader.pos / 8;
++        writer.align_one();
++        writer.data.extend_from_slice(&rbsp[cabac_start..]);
++
++        Ok(Self::rebuild_nal(nal, prefix_len, header, &writer.data))
++    }
++
+     fn rebuild_nal(nal: &[u8], prefix_len: usize, header: u8, rbsp: &[u8]) -> Vec<u8> {
+         let escaped = Self::add_emulation_prevention(rbsp);
+         let mut out = Vec::with_capacity(prefix_len + 1 + escaped.len());
+diff --git a/c2a/catplay_fb/src/x264.rs b/c2a/catplay_fb/src/x264.rs
+index 3d6cff1..10962c2 100644
+--- a/c2a/catplay_fb/src/x264.rs
++++ b/c2a/catplay_fb/src/x264.rs
+@@ -21,12 +21,25 @@ const CARPLAY_LEVELS: [((i32, i32, i32), i32); 8] = [
+ pub struct X264FrameBuffer {
+     encoder: *mut x264_t,
+     yuv: YuvShadowBuffer,
++    // Pulse loop: pulse loop mode (IDR first, then P frames), frames since the IDR.
++    loop_mode: bool,
++    loop_index: u32,
+ }
+ 
+ unsafe impl Send for X264FrameBuffer {}
+ 
+ impl X264FrameBuffer {
+     pub fn new(width: i32, height: i32, fps: i32) -> Result<Self, H264FrameBufferError> {
++        Self::new_inner(width, height, fps, None)
++    }
++
++    /// Pulse loop: encoder for the pre-made loading-screen loop: first frame IDR, the rest P frames
++    /// (one reference), at a fixed QP. Same CarPlay-matched parameter sets as the still UI frames.
++    pub fn new_loop(width: i32, height: i32, fps: i32, qp: i32) -> Result<Self, H264FrameBufferError> {
++        Self::new_inner(width, height, fps, Some(qp))
++    }
++
++    fn new_inner(width: i32, height: i32, fps: i32, loop_qp: Option<i32>) -> Result<Self, H264FrameBufferError> {
+         let mut param: x264_param_t = unsafe { std::mem::zeroed() };
+         let ret = unsafe { x264_param_default_preset(&mut param, c"ultrafast".as_ptr() as _, c"zerolatency".as_ptr() as _) };
+ 
+@@ -87,6 +100,11 @@ impl X264FrameBuffer {
+         debug!("x264 params pre-match {param:?}");
+         Self::tune_carplay_match(&mut param, width, height, fps);
+         debug!("x264 params post-match {param:?}");
++        if let Some(qp) = loop_qp {
++            param.rc.i_qp_constant = qp;
++            param.i_keyint_max = 100000;
++            param.i_keyint_min = 100000;
++        }
+ 
+         let ret = unsafe { x264_param_apply_profile(&mut param, c"high".as_ptr() as _) };
+         if ret < 0 {
+@@ -108,6 +126,8 @@ impl X264FrameBuffer {
+         Ok(Self {
+             encoder,
+             yuv: YuvShadowBuffer::i420(width as _, height as _),
++            loop_mode: loop_qp.is_some(),
++            loop_index: 0,
+         })
+     }
+ 
+@@ -189,6 +209,7 @@ impl X264FrameBuffer {
+                 6 => {}
+                 7 => out.extend_from_slice(&CarPlayNalRewriter::rewrite_sps(slice)?),
+                 5 => out.extend_from_slice(&CarPlayNalRewriter::rewrite_idr(slice)?),
++                1 if self.loop_mode => out.extend_from_slice(&CarPlayNalRewriter::rewrite_p(slice, self.loop_index)?),
+                 _ => out.extend_from_slice(slice),
+             }
+         }
+@@ -215,7 +236,7 @@ impl H264Encoder for X264FrameBuffer {
+ 
+         pic_in.img.i_csp = X264_CSP_I420 as _;
+         pic_in.img.i_plane = 3;
+-        pic_in.i_type = X264_TYPE_IDR as _;
++        pic_in.i_type = if self.loop_mode && self.loop_index > 0 { X264_TYPE_P as _ } else { X264_TYPE_IDR as _ };
+ 
+         let mut pic_out: x264_picture_t = unsafe { std::mem::zeroed() };
+ 
+@@ -228,6 +249,9 @@ impl H264Encoder for X264FrameBuffer {
+         }
+ 
+         self.transfer_nals(pp_nal, pi_nal as _, out)?;
++        if self.loop_mode {
++            self.loop_index += 1;
++        }
+         Ok(())
+     }
+ 

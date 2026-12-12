@@ -1,0 +1,11 @@
+--- a/etc/init.d/rcS	2026-12-11 15:48:24
++++ b/etc/init.d/rcS	2026-12-11 15:48:24
+@@ -13,6 +13,8 @@
+ echo "---------------Start mdev-------------"
+ echo /sbin/mdev>/proc/sys/kernel/hotplug
+ mdev -s
++test -x /script/hotplug.sh && echo /script/hotplug.sh > /proc/sys/kernel/hotplug
++test -x /script/early_stamp.sh && /script/early_stamp.sh
+ echo "-------------up network--------------"
+ ifconfig lo up
+ echo "**************************************"

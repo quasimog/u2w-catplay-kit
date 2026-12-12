@@ -1,0 +1,43 @@
+From 27196501cea946461057b6e2fe01de9fb1172e31 Mon Sep 17 00:00:00 2001
+From: Trai Guzie <32350372+quasimog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:20:25 -0500
+Subject: [PATCH 5/8] modes_arbiter: don't report stale modes while a car
+ ChangeModes is in flight
+
+on_peer_modes_changed() marked the arbiter dirty before checking whether a
+car-initiated ChangeModes was still waiting for the iPhone's answer. In that
+case the update is only queued, so the next modesChanged sent to the car
+carried the old state ("controller has the screen") in the middle of the
+hand-over. On a Jeep Wrangler this made the reverse camera stall: camera
+picture stuck, or CarPlay screen off with no camera. Mark dirty only when
+the update is applied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ c2a/catplay_c2a/src/proxy_rpc/modes_arbiter.rs | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/modes_arbiter.rs b/c2a/catplay_c2a/src/proxy_rpc/modes_arbiter.rs
+index 92961cd..571cd13 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/modes_arbiter.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/modes_arbiter.rs
+@@ -156,13 +156,17 @@ impl ModesArbiter {
+     }
+ 
+     pub fn on_peer_modes_changed(&mut self, modes: &ModesChanged) {
+-        self.mark_dirty();
+-
++        // While the car's own ChangeModes (e.g. the reverse camera borrowing the screen) is still waiting for the
++        // iPhone's answer, the iPhone's update is only queued here. Marking dirty anyway sent the car the OLD modes
++        // ("iPhone has the screen") in the middle of the hand-over, and the reverse camera then stalled. Only mark
++        // dirty once the update is actually applied.
+         if !self.inflight_peer_change_modes.is_empty() {
+             self.pending_peer_modes_changed.push_back(modes.clone());
+             return;
+         }
+ 
++        self.mark_dirty();
++
+         let accepted = self.accepted_peer_change_modes.pop_front();
+         self.apply_peer_modes(modes, accepted.as_ref());
+     }

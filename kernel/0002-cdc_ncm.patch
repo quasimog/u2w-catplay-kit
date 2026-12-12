@@ -1,0 +1,19 @@
+--- drivers/net/usb/cdc_ncm.c	2026-12-09 04:30:18.057415090 +0000
++++ drivers/net/usb/cdc_ncm.c	2026-12-09 04:31:14.520205006 +0000
+@@ -414,7 +414,15 @@
+ 	val = cdc_ncm_check_rx_max(dev, new_rx);
+ 
+ 	/* inform device about NTB input size changes */
+-	if (val != ctx->rx_max) {
++	if (val != ctx->rx_max && ctx->rx_max == le32_to_cpu(ctx->ncm_parm.dwNtbInMaxSize) &&
++	    le32_to_cpu(ctx->ncm_parm.dwNtbInMaxSize) >= USB_CDC_NCM_NTB_MIN_IN_SIZE &&
++	    le32_to_cpu(ctx->ncm_parm.dwNtbInMaxSize) <= CDC_NCM_NTB_MAX_SIZE_RX) {
++		/* carlinkit: the device's own NTB input size already fits our
++		 * buffers, so keep it (set at bind) like the vendor 3.14 driver did, instead of sending
++		 * SET_NTB_INPUT_SIZE (some head units take about 1 s to answer it during bind).
++		 */
++		dev_info(&dev->intf->dev, "using device rx_max = %u (no SET_NTB_INPUT_SIZE)\n", ctx->rx_max);
++	} else if (val != ctx->rx_max) {
+ 		__le32 dwNtbInMaxSize = cpu_to_le32(val);
+ 
+ 		dev_info(&dev->intf->dev, "setting rx_max = %u\n", val);

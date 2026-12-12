@@ -1,0 +1,358 @@
+diff --git a/Kernel/README.md b/Kernel/README.md
+index 76e0e27..96cfda7 100644
+--- a/Kernel/README.md
++++ b/Kernel/README.md
+@@ -18,8 +18,10 @@ The working configuration provides:
+ - MFi authentication through the vendor I2C/DCP interfaces;
+ - the vendor `ttyLogFile0` console and matching loadable modules.
+ 
+-Only the Realtek RTL8822BS Wi-Fi/Bluetooth chipset is supported by this build.
+-Do not use it on BCM, Marvell, RTL8822CS, or other Carlinkit variants.
++Only the Realtek RTL8822BS Wi-Fi/Bluetooth chipset is supported by this build
++as-is. Broadcom BCM4335 units need the additions in `broadcom/` (see
++`broadcom/README.md`). Do not use it on Marvell, RTL8822CS, or other Carlinkit
++variants.
+ 
+ The Android Auto gadget modules used by U2AC and U2AW products have not been
+ reconstructed. This bundle targets U2W wireless CarPlay hardware and does not
+diff --git a/Kernel/SHA256SUMS b/Kernel/SHA256SUMS
+index 9756fc1..9d6218f 100644
+--- a/Kernel/SHA256SUMS
++++ b/Kernel/SHA256SUMS
+@@ -1,4 +1,8 @@
+-cb30bdd519b10db598473e33ac5ca7e6334f6cee29f88441e91602e4bd40452c  ./README.md
++9efb7a860eab223d0456bc59e10249b45235f0cf459dc06bdbac72f0239d985e  ./README.md
++331ace4ade7406a7d21e0bb929e3cc82a791594ab5a54d47e31f010014938c4d  ./broadcom/README.md
++ec44d8ecbcd1fcea3ea75ea6945524aabd842549dd109f3e6be4051c3bcf6789  ./broadcom/bcm4335.config
++a3932e4bc4db0d4a4cf7b1f65e3a6e5a8040cbd259282b3f266bef16ee95ff9d  ./broadcom/hotplug.sh
++708318cdcb8945e3cd6d425e040e9f27589842a2a6c4a255d1593cb54b840819  ./broadcom/rootfs_hook_bcm.sh
+ 4016680146cda2ab535b3f506775f0fc0e801f1286c8068214752e031ab06a5a  ./config/imx6ull-carlinkit-6.18.config
+ 1f6af73fbd5adf5631d0e9507ab8a2276a5b1f9cffae6c3a300576b19cc01f0b  ./new-files/arch/arm/boot/dts/nxp/imx/imx6ull-carlinkit.dts
+ 31c251e22be868c08bf9ac24ee7d0f891653b252225b082bd59f1db63f833a57  ./new-files/drivers/bluetooth/rtkbt/Kconfig
+@@ -505,4 +509,4 @@ fffd3c523938653057d7ac396e66688e2643eeccccb81220f5044f37e2ba2b1c  ./patches/0026
+ a6ba2bdb36e72aa82986afbd6a842916b09c386717a5a7e086e5d08082de846f  ./patches/series
+ 0e5e39d0e8eb385015770accf4390e9e5636dfe72084b82491ad5df42190f277  ./tools/carlinkit-base-pre-rootfs.bin
+ b2b004b6ed2b3bf4be9efc9cb8eb9a69dda59c9d32b3ae65ad5c3812ea9715cc  ./tools/extract_environment_dtb.py
+-7ab3df7882e6677c58e58799635816b0f1d376cad7951a86efa61e0cdfbc195c  ./tools/update_flash_dump.sh
++5fc4b65c1f2e385267e6179c756a2e97acac9a1858965915ef5e1904e4a6f71e  ./tools/update_flash_dump.sh
+diff --git a/Kernel/broadcom/README.md b/Kernel/broadcom/README.md
+new file mode 100644
+index 0000000..c970af9
+--- /dev/null
++++ b/Kernel/broadcom/README.md
+@@ -0,0 +1,75 @@
++# Broadcom BCM4335 / BCM4354 units
++
++Many U2W units ship with a Broadcom SDIO radio (Murata module, SDIO ID `0x4335`) instead of the Realtek
++RTL8822BS. The vendor Wi-Fi driver for these (`bcmdhd`) only exists as a binary for Linux 3.14, but the
++board wiring is the same as the Realtek units (Wi-Fi on usdhc1 with `WL_REG_ON` on GPIO1_IO05, Bluetooth on
++UART3), so the 6.18 port runs on them with the open `brcmfmac` driver and the **vendor's own firmware files**.
++
++No device tree change is needed.
++
++## Tested
++
++- Carlinkit U2W, i.MX6ULL rev 1.1, BCM4335 (SDIO `02d0:4335`), vendor firmware 2023.10.31.1425.
++- Kernel: this bundle on NXP linux-imx 6.18.37 (`6e694eda`), config = `config/imx6ull-carlinkit-6.18.config`
++  + `bcm4335.config`.
++- Wireless CarPlay with the vendor programs (ARMadb-driver, AppleCarPlay, bluetoothDaemon, hostapd) in a Jeep
++  Wrangler (Uconnect), test runs and drives: phone joins the hotspot over Bluetooth, HNP role swap, CarPlay
++  video, audio and touch.
++- `brcmfmac` loads the vendor `BCM4335B0` firmware (6.37.4) and nvram unchanged; Bluetooth comes up through the
++  vendor `brcm_patchram_plus` path (`.hcd` patch + H4 line discipline).
++- BCM4354 (`0x4354`) uses the same script branch and is handled the same way, but is **untested**.
++- The rootfs hook below was checked against the stock U2W 2023.10.31.1425 and 2023.12.28.1212 scripts; the
++  combined image was built with it, but the exact files in this folder were tested on hardware in an
++  equivalent earlier form, not byte-for-byte.
++
++## Build
++
++```sh
++# kernel: base config + Broadcom fragment
++cp config/imx6ull-carlinkit-6.18.config "$B/.config"
++scripts/kconfig/merge_config.sh -m -O "$B" "$B/.config" /path/to/Kernel/broadcom/bcm4335.config
++make O="$B" ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
++make O="$B" ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j"$(nproc)" zImage dtbs modules
++
++# image: install the module tree, skip the Realtek-only pieces, run the hook
++KERNEL_MTDPARTS_DEVICE=21e0000.spi \
++KERNEL_BOOT_MODULES='drivers/net/usb/cdc_ncm.ko drivers/usb/gadget/function/f_ptp.ko drivers/usb/gadget/legacy/g_iphone.ko' \
++INSTALL_MODULE_TREE=1 REQUIRE_RTL8822_ARCHIVE=0 \
++ROOTFS_HOOK=/path/to/Kernel/broadcom/rootfs_hook_bcm.sh \
++tools/update_flash_dump.sh <your-dump.bin> "$B/arch/arm/boot/zImage" "$B" <output.bin>
++```
++
++`KERNEL_MTDPARTS_DEVICE=21e0000.spi` is required with the 6.18 DTB (as in the main README). Without it the
++kernel finds no flash partitions, cannot mount the root filesystem and hangs with no USB, LED or hotspot;
++only an external SPI programmer brings the unit back.
++
++## What `rootfs_hook_bcm.sh` changes
++
++1. `init_bluetooth_wifi.sh` (hotspot branch of the `0x4354`/`0x4335` block): `modprobe brcmfmac` instead of
++   `insmod bcmdhd.ko`. On first boot it links the vendor firmware and nvram as
++   `/lib/firmware/brcm/brcmfmac4335-sdio.{bin,txt}` (`4354` on those units). The `wl vhtmode 0` line is dropped
++   (bcmdhd private ioctl).
++2. `attach_bluetooth.sh`: `modprobe hci_uart` instead of the 3.14 `hci_uart.ko` from the vendor archive.
++3. `hostapd.conf`: `ieee80211ac` / `require_vht` commented out, which is what `wl vhtmode 0` did with bcmdhd.
++4. `/script/hotplug.sh` + one line in `/etc/init.d/rcS`: renames the car's USB network link from `eth0` to
++   `usb0` (see below).
++
++Station-mode units (`/usr/sbin/wpa_supplicant` present) are not handled; the hook stops.
++
++## Findings that may also matter for Realtek units
++
++- **Car link name.** On 6.18 `cdc_ncm` named the car's CarPlay network link `eth0` after the HNP role swap
++  (3.14: `usb0`). The vendor programs only look at `ncm*`/`usb*`/`wlan*`, so CarPlayServer never saw the link,
++  reset the box ~17 s after the car connected, and the car then reset its USB port (reboot loop). Renaming is
++  not enough: the link must also be brought up, or there is a race (`hotplug.sh` does both).
++- **`CONFIG_DEBUG_FS` must stay on.** ARMadb-driver checks `/sys/kernel/debug/mmc0/mmc0:0001/state`; without
++  it it never logs BoxUUID / "start wifi" / EnsureBluetoothUp, and the phone never connects.
++- **`CONFIG_BT=m` needs `CONFIG_BT_RFCOMM=m`.** With `BT=m` and `RFCOMM=y`, kbuild silently drops RFCOMM; the
++  iPhone then cannot fetch the Wi-Fi details over Bluetooth.
++- **hostapd `country_code` with brcmfmac.** Adding `country_code=` makes hostapd wait ~5 s for a channel list
++  update that brcmfmac never sends ("Channel list update timeout"). The vendor `hostapd.conf` has none; keep it
++  that way. With HT40 hostapd also does a ~4 s neighbour scan before the AP is up; `ht_capab=[SHORT-GI-20]`
++  (HT20) brings the AP up in well under a second if start-up time matters.
++- **cdc_ncm `SET_NTB_INPUT_SIZE`.** The 3.14 driver never sent it; on 6.18 the car took ~1 s to answer it
++  during the role swap. Skipping it when the device's `dwNtbInMaxSize` is already acceptable shortened the
++  link bring-up; not included here.
+diff --git a/Kernel/broadcom/bcm4335.config b/Kernel/broadcom/bcm4335.config
+new file mode 100644
+index 0000000..36cedb6
+--- /dev/null
++++ b/Kernel/broadcom/bcm4335.config
+@@ -0,0 +1,32 @@
++# Broadcom BCM4335 / BCM4354 SDIO units: add to config/imx6ull-carlinkit-6.18.config
++# (e.g. scripts/kconfig/merge_config.sh -m config/imx6ull-carlinkit-6.18.config broadcom/bcm4335.config)
++#
++# Wi-Fi: open brcmfmac driver instead of the vendor bcmdhd (which only exists for Linux 3.14)
++CONFIG_WLAN_VENDOR_BROADCOM=y
++CONFIG_BRCMUTIL=m
++CONFIG_BRCMFMAC=m
++CONFIG_BRCMFMAC_SDIO=y
++CONFIG_BRCMFMAC_PROTO_BCDC=y
++# CONFIG_BRCMFMAC_PROTO_MSGBUF is not set
++# CONFIG_BRCMFMAC_USB is not set
++# CONFIG_BRCMFMAC_PCIE is not set
++# CONFIG_BRCM_TRACING is not set
++CONFIG_BRCMDBG=y
++CONFIG_CFG80211=y
++# CONFIG_NL80211_TESTMODE is not set
++#
++# Bluetooth on UART3: the vendor brcm_patchram_plus loads the .hcd patch and attaches the H4 line discipline,
++# so only the plain hci_uart module is needed (attach_bluetooth.sh loads it, see rootfs_hook_bcm.sh)
++CONFIG_BT_HCIUART=m
++CONFIG_BT_HCIUART_H4=y
++# CONFIG_BT_HCIUART_BCM is not set
++CONFIG_BT_BCM=m
++#
++# Realtek Wi-Fi driver not needed on these units
++# CONFIG_RTL8822BS is not set
++#
++# Keep from the base config (the vendor programs depend on them):
++#  - CONFIG_DEBUG_FS=y: ARMadb-driver checks /sys/kernel/debug/mmc0/mmc0:0001/state and never starts
++#    Wi-Fi/Bluetooth/CarPlay without it.
++#  - CONFIG_BT_RFCOMM=y: the iPhone gets the Wi-Fi details over RFCOMM. If you make CONFIG_BT a module,
++#    set CONFIG_BT_RFCOMM=m too; RFCOMM=y with BT=m is silently dropped and CarPlay never connects.
+diff --git a/Kernel/broadcom/hotplug.sh b/Kernel/broadcom/hotplug.sh
+new file mode 100755
+index 0000000..df1262c
+--- /dev/null
++++ b/Kernel/broadcom/hotplug.sh
+@@ -0,0 +1,27 @@
++#!/bin/sh
++# Kernel hotplug helper for Linux 6.18 on the Carlinkit U2W (installed by rootfs_hook_bcm.sh).
++# On 6.18, cdc_ncm names the car's CarPlay USB network link "eth0"; Linux 3.14 named it "usb0", and the vendor
++# programs only look at links named ncm*/usb*/wlan*. Without a usb0 link, CarPlayServer gives up and resets the
++# box about 17 s after the car connects, and the car then resets its USB port (reboot loop).
++# When a network link appears on the car plug (usbotg2 = 2184200.usb), rename it to usb0 and bring it up,
++# then hand the event to busybox mdev exactly as before.
++if [ "$ACTION" = add ] && [ "$SUBSYSTEM" = net ]; then
++  case "$INTERFACE" in
++    eth*)
++      case "$DEVPATH" in
++        *2184200.usb*)
++          if [ ! -e /sys/class/net/usb0 ]; then
++            /sbin/ip link set dev "$INTERFACE" down 2>/dev/null
++            if /sbin/ip link set dev "$INTERFACE" name usb0 2>/dev/null; then
++              r=ok; /sbin/ip link set dev usb0 up 2>/dev/null || r="ok, up FAILED"
++            else
++              r=FAILED; /sbin/ip link set dev "$INTERFACE" up 2>/dev/null
++            fi
++            echo "$(cut -d' ' -f1 /proc/uptime)s hotplug: rename $INTERFACE -> usb0 $r" >> /tmp/hotplug.log
++          fi
++          ;;
++      esac
++      ;;
++  esac
++fi
++exec /sbin/mdev "$@"
+diff --git a/Kernel/broadcom/rootfs_hook_bcm.sh b/Kernel/broadcom/rootfs_hook_bcm.sh
+new file mode 100755
+index 0000000..a6f2d95
+--- /dev/null
++++ b/Kernel/broadcom/rootfs_hook_bcm.sh
+@@ -0,0 +1,88 @@
++#!/bin/bash
++# Adapts a vendor U2W rootfs with a Broadcom BCM4335/BCM4354 radio to the Linux 6.18 kernel built with
++# broadcom/bcm4335.config. Called by tools/update_flash_dump.sh (ROOTFS_HOOK=...) on the extracted rootfs,
++# after the new module tree is installed and before mkfs.jffs2.
++#
++# usage: rootfs_hook_bcm.sh <rootfs-dir> <kernel-release>
++#
++# Changes (each one checks that the vendor text it replaces is there, and stops the build otherwise):
++#  1. init_bluetooth_wifi.sh, hotspot branch for 0x4335/0x4354: modprobe brcmfmac instead of insmod bcmdhd,
++#     using the vendor firmware/nvram (linked at first boot under the names brcmfmac requests).
++#     The `wl vhtmode 0` line (bcmdhd private ioctl) is dropped; 802.11ac is turned off in hostapd.conf instead.
++#  2. attach_bluetooth.sh: `modprobe hci_uart` (new kernel module) instead of the 3.14 hci_uart.ko from the
++#     vendor archive. brcm_patchram_plus and hcid are unchanged.
++#  3. hostapd.conf: ieee80211ac / require_vht commented out (same result as the vendor's `wl vhtmode 0`).
++#  4. /script/hotplug.sh + one line in /etc/init.d/rcS: rename the car link eth0 -> usb0 (see hotplug.sh).
++#
++# Station-mode units (with /usr/sbin/wpa_supplicant) are not handled.
++set -euo pipefail
++R=$1; KR=$2
++HERE=$(cd "$(dirname "$0")" && pwd)
++say() { echo "  bcm hook: $*"; }
++die() { echo "bcm hook: $*" >&2; exit 1; }
++
++test -d "$R/lib/modules/$KR" || die "module tree for $KR not installed (run with INSTALL_MODULE_TREE=1)"
++for m in brcmfmac brcmutil hci_uart; do
++    find "$R/lib/modules/$KR" -name "$m.ko" | grep -q . || die "$m.ko missing from the module tree"
++done
++test ! -e "$R/usr/sbin/wpa_supplicant" || die "this unit has wpa_supplicant (station mode); not handled"
++
++python3 - "$R" <<'PY'
++import re, sys
++root = sys.argv[1]
++
++def load(p): return open(root + p).read()
++def save(p, s): open(root + p, 'w').write(s)
++
++# 1. Wi-Fi driver, hotspot branch of the 0x4354/0x4335 block only
++p = '/script/init_bluetooth_wifi.sh'; s = load(p)
++start = s.find('"$sdioCardID" == "0x4335" ]; then')
++end = s.find('elif [ "$sdioCardID" == "0x4358"', start)
++if start < 0 or end < 0: sys.exit("bcm hook: 0x4335 block not found in " + p)
++block = s[start:end]
++old = re.compile(
++    r'(\t+)test -e /tmp/bcmdhd\.ko && insmod /tmp/bcmdhd\.ko firmware_path=/lib/firmware/bcm/\$bcmWiFiFirmware '
++    r'nvram_path=/lib/firmware/bcm/\$bcmWiFiConfig\n(?:\t+wl vhtmode 0[^\n]*\n)?')
++hits = old.findall(block)
++if len(hits) != 1: sys.exit("bcm hook: expected one hotspot bcmdhd load in the 0x4335 block, found %d" % len(hits))
++def new(m):
++    t = m.group(1)
++    return (
++        f"{t}# Linux 6.18: open brcmfmac driver with the vendor firmware/nvram\n"
++        f"{t}bcmChip=${{sdioCardID#0x}}; mkdir -p /lib/firmware/brcm\n"
++        f"{t}test -L /lib/firmware/brcm/brcmfmac$bcmChip-sdio.bin || ln -sf ../bcm/$bcmWiFiFirmware /lib/firmware/brcm/brcmfmac$bcmChip-sdio.bin\n"
++        f"{t}test -L /lib/firmware/brcm/brcmfmac$bcmChip-sdio.txt || ln -sf ../bcm/$bcmWiFiConfig /lib/firmware/brcm/brcmfmac$bcmChip-sdio.txt\n"
++        f"{t}modprobe brcmfmac\n"
++        f"{t}bcmWait=0; while [ ! -e /sys/class/net/wlan0 ] && [ $bcmWait -lt 50 ]; do sleep 0.1; bcmWait=$((bcmWait + 1)); done\n")
++s = s[:start] + old.sub(new, block) + s[end:]
++save(p, s)
++print("  bcm hook: init_bluetooth_wifi.sh: bcmdhd -> brcmfmac (hotspot branch)")
++
++# 2. Bluetooth UART driver
++p = '/script/attach_bluetooth.sh'; s = load(p)
++a = 'test -e /tmp/hci_uart.ko && insmod /tmp/hci_uart.ko'
++n = s.count(a)
++if n != 3: sys.exit("bcm hook: expected 3 hci_uart loads in %s, found %d" % (p, n))
++save(p, s.replace(a, 'modprobe hci_uart'))
++print("  bcm hook: attach_bluetooth.sh: modprobe hci_uart (3 places)")
++
++# 3. hostapd: 802.11ac off
++p = '/etc/hostapd.conf'; s = load(p)
++s2, n = re.subn(r'(?m)^(ieee80211ac=1|require_vht=1)$', r'#\1', s)
++if not re.search(r'(?m)^ieee80211n=1$', s2): sys.exit("bcm hook: hostapd.conf has no ieee80211n=1")
++save(p, s2)
++print("  bcm hook: hostapd.conf: 802.11ac off (%d lines)" % n)
++
++# 4. hotplug helper hook in rcS
++p = '/etc/init.d/rcS'; s = load(p)
++a = 'mdev -s\n'
++if s.count(a) != 1: sys.exit("bcm hook: expected one 'mdev -s' in " + p)
++if 'hotplug.sh' not in s:
++    s = s.replace(a, a + 'test -x /script/hotplug.sh && echo /script/hotplug.sh > /proc/sys/kernel/hotplug\n')
++save(p, s)
++print("  bcm hook: rcS: hotplug helper after mdev -s")
++PY
++
++install -m 0755 "$HERE/hotplug.sh" "$R/script/hotplug.sh"
++say "installed /script/hotplug.sh"
++say "done"
+diff --git a/Kernel/tools/update_flash_dump.sh b/Kernel/tools/update_flash_dump.sh
+index 925a308..9812f98 100644
+--- a/Kernel/tools/update_flash_dump.sh
++++ b/Kernel/tools/update_flash_dump.sh
+@@ -38,6 +38,13 @@ INSTALL_HCIATTACH_MARKER_COMPAT=${INSTALL_HCIATTACH_MARKER_COMPAT:-0}
+ SANITIZE_ROOTFS=${SANITIZE_ROOTFS:-1}
+ KERNEL_DTB=${KERNEL_DTB:-}
+ KERNEL_MTDPARTS_DEVICE=${KERNEL_MTDPARTS_DEVICE:-}
++# Optional executable run as "$ROOTFS_HOOK <rootfs-dir> <kernel-release>" on the
++# extracted rootfs after the modules are installed, before mkfs.jffs2
++# (e.g. broadcom/rootfs_hook_bcm.sh).
++ROOTFS_HOOK=${ROOTFS_HOOK:-}
++# Broadcom donors have no /lib/firmware/rtlbt/rtl8822_ko.tar.gz; set to 0 to
++# create an empty one instead of stopping.
++REQUIRE_RTL8822_ARCHIVE=${REQUIRE_RTL8822_ARCHIVE:-1}
+ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ ROOTFS_OVERLAY="$SCRIPT_DIR/../new-files/rootfs"
+ BASE_PRE_ROOTFS_IMAGE=${BASE_PRE_ROOTFS_IMAGE:-"$SCRIPT_DIR/carlinkit-base-pre-rootfs.bin"}
+@@ -426,10 +433,14 @@ fi
+     echo "Error: /script/ko.tar.gz was not found in the rootfs" >&2
+     exit 1
+ }
+-[[ -f "$WORKDIR/rootfs/lib/firmware/rtlbt/rtl8822_ko.tar.gz" ]] || {
+-    echo "Error: RTL8822 module archive was not found in the rootfs" >&2
+-    exit 1
+-}
++if (( REQUIRE_RTL8822_ARCHIVE )); then
++    [[ -f "$WORKDIR/rootfs/lib/firmware/rtlbt/rtl8822_ko.tar.gz" ]] || {
++        echo "Error: RTL8822 module archive was not found in the rootfs" >&2
++        exit 1
++    }
++else
++    mkdir -p "$WORKDIR/rootfs/lib/firmware/rtlbt"
++fi
+ 
+ # Install reproducible userspace diagnostics after extracting the vendor
+ # filesystem. The overlay is intentionally additive: vendor startup scripts
+@@ -514,6 +525,10 @@ if (( INSTALL_MODULE_TREE )); then
+ 
+     while IFS= read -r module; do
+         [[ -n "$module" ]] || continue
++        # Since Linux 6.2, modules.order lists the .o objects; install the
++        # linked .ko under kernel/ as modules.dep expects.
++        module=${module%.o}; module=${module%.ko}.ko
++        module=kernel/${module#kernel/}
+         source_module=${module#kernel/}
+         [[ -f "$KERNEL_BUILD/$source_module" ]] || {
+             echo "Error: modules.order entry is missing: $KERNEL_BUILD/$source_module" >&2
+@@ -525,15 +540,25 @@ if (( INSTALL_MODULE_TREE )); then
+         chmod 0644 "$MODULE_ROOT/$module"
+     done < "$KERNEL_BUILD/modules.order"
+ 
+-    cp "$KERNEL_BUILD/modules.order" "$MODULE_ROOT/modules.order"
++    sed -e 's#\.o$#.ko#' -e 's#^kernel/##' -e 's#^#kernel/#' \
++        "$KERNEL_BUILD/modules.order" > "$MODULE_ROOT/modules.order"
+     cp "$KERNEL_BUILD/modules.builtin" "$MODULE_ROOT/modules.builtin"
+     chmod 0644 "$MODULE_ROOT/modules.order" "$MODULE_ROOT/modules.builtin"
++    if [[ -f "$KERNEL_BUILD/modules.builtin.modinfo" ]]; then
++        cp "$KERNEL_BUILD/modules.builtin.modinfo" "$MODULE_ROOT/"
++        chmod 0644 "$MODULE_ROOT/modules.builtin.modinfo"
++    fi
+     depmod -b "$WORKDIR/rootfs" "$KERNEL_RELEASE"
+ fi
+ else
+     echo "  preserving vendor module archives and /lib/modules tree"
+ fi
+ 
++if [[ -n "$ROOTFS_HOOK" ]]; then
++    echo "[5b/7] Running rootfs hook: $ROOTFS_HOOK"
++    "$ROOTFS_HOOK" "$WORKDIR/rootfs" "$KERNEL_RELEASE"
++fi
++
+ echo "[6/7] Rebuilding and validating the JFFS2 rootfs"
+ mkfs.jffs2 --little-endian --root="$WORKDIR/rootfs" \
+     --eraseblock="$BLOCK_SIZE" --pagesize=4096 \

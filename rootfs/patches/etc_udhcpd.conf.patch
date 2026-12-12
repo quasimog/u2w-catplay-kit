@@ -1,0 +1,20 @@
+--- a/etc/udhcpd.conf	2026-12-11 15:48:24
++++ b/etc/udhcpd.conf	2026-12-11 15:48:24
+@@ -34,7 +34,7 @@
+ #pidfile	/var/run/udhcpd.pid
+ 
+ # The location of the leases file
+-lease_file	/var/lib/udhcpd.leases
++lease_file	/tmp/udhcpd.leases
+ 
+ # The time period at which udhcpd will write out leases file.
+ # If this is 0, udhcpd will never automatically write leases file.
+@@ -73,7 +73,7 @@
+ #option	staticroutes	10.0.0.0/8 10.127.0.1, 10.11.12.0/24 10.11.12.1
+ # Arbitrary option in hex form:
+ #option	0x08	01020304	# option 8: "cookie server IP addr: 1.2.3.4"
+-option  0x2b    01056865776569  # option 43: "vendor info: hewei"
++#step3 (udhcpd 0.9.9 cannot parse this) option  0x2b    01056865776569  # option 43: "vendor info: hewei"
+ 
+ # Currently supported options (for more info, see options.c):
+ #opt lease      NUM

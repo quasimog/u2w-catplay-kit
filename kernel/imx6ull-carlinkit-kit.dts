@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Kit: same board, both USB ports use the USB role switch the way CatPlay expects. */
+#include "imx6ull-carlinkit.dts"
+&usbotg1 { usb-role-switch; hnp-disable; srp-disable; adp-disable; };
+&usbotg2 { usb-role-switch; hnp-disable; srp-disable; adp-disable; };

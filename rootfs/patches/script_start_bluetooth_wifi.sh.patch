@@ -1,0 +1,69 @@
+--- a/script/start_bluetooth_wifi.sh	2026-12-11 15:48:24
++++ b/script/start_bluetooth_wifi.sh	2026-12-11 15:48:24
+@@ -8,7 +8,7 @@
+ ########################
+ #!/bin/bash
+ startprocess() {
+-    ProcNumber=`ps |grep -w $1|grep -v grep|wc -l`
++    ProcNumber=$(pidof $1 | wc -w)  # 3.1 speed: 2 programs instead of 4
+     if [ $ProcNumber -le 0 ];then
+         echo $1 "start process.....";$2
+         return 0
+@@ -40,17 +40,22 @@
+     exit
+   else
+     touch ${LOCKFILE}
++read _u _r < /proc/uptime; echo "${_u}s T:hs-begin" >> /tmp/newkernel.log  # timing mark (measuring only)
+ fi
+ 
+ #wifi param
+ ssid="`cat /etc/wifi_name`"
+-passwd="`riddleBoxCfg -g WifiPassword`"
++passwd="$(sed -n "s/^wpa_passphrase=//p" /etc/hostapd.conf)"  # 3.1 speed: same password, from the hotspot settings file
++[ -n "$passwd" ] || passwd="`riddleBoxCfg -g WifiPassword`"
++read _u _r < /proc/uptime; echo "${_u}s T:hs-password-read" >> /tmp/newkernel.log  # timing mark (measuring only)
+ 
+ #config wifi channel
+ if [ -e /etc/wifi_use_24G ]; then
+ 	riddleBoxCfg -s WiFiChannel 6
+ fi
+-wifi_channel=`riddleBoxCfg -g WiFiChannel`
++wifi_channel=$(sed -n "s/^channel=//p" /etc/hostapd.conf)  # 3.1 speed: same channel, from the hotspot settings file
++[ -n "$wifi_channel" ] || wifi_channel=`riddleBoxCfg -g WiFiChannel`
++read _u _r < /proc/uptime; echo "${_u}s T:hs-channel-read" >> /tmp/newkernel.log  # timing mark (measuring only)
+ freq=5180
+ if [ $wifi_channel -gt 15 ]; then
+ 	let freq=5000+wifi_channel*5
+@@ -103,8 +108,10 @@
+  
+ #start wifi
+ if [ "$mode" == "AP" ]; then
+-	test -e /tmp/bin/hostapd || cp /usr/sbin/hostapd /tmp/bin/hostapd
++	# 3.1 speed: hostapd runs straight from /usr/sbin (the copy to memory cost ~0.5 s at start-up)
++read _u _r < /proc/uptime; echo "${_u}s T:hs-hostapd-copied" >> /tmp/newkernel.log  # timing mark (measuring only)
+ 	startprocess hostapd 'hostapd /etc/hostapd.conf -B'
++read _u _r < /proc/uptime; echo "${_u}s T:hs-hostapd-started" >> /tmp/newkernel.log  # timing mark (measuring only)
+ else
+ 	echo "Use P2P as AP"
+ 	test -e /tmp/bin/wpa_cli || cp /usr/sbin/wpa_cli /tmp/bin/
+@@ -123,16 +130,19 @@
+ test -e /usr/sbin/ARMHiCar && WLANIP=192.168.43.1
+ #test -e /etc/box_ip && WLANIP=`cat /etc/box_ip`
+ BoxIp="`riddleBoxCfg -g BoxIp`"
++read _u _r < /proc/uptime; echo "${_u}s T:hs-boxip-read" >> /tmp/newkernel.log  # timing mark (measuring only)
+ if [ -n "$BoxIp" ]; then
+ 	WLANIP=$BoxIp
+ fi
+ setBrandIp $WLANIP
+ 
+-echo 1 >/proc/sys/net/ipv6/conf/wlan0/disable_ipv6
++#echo 1 >/proc/sys/net/ipv6/conf/wlan0/disable_ipv6 # step11: IPv6 left on (2025 vendor build)
+ ifconfig wlan0 $WLANIP netmask 255.255.255.0 mtu 1500 up
++read _u _r < /proc/uptime; echo "${_u}s T:hs-ip-set" >> /tmp/newkernel.log  # timing mark (measuring only)
+ 
+ #ensure start uhhcpd
+ startprocess udhcpd 'udhcpd'
++read _u _r < /proc/uptime; echo "${_u}s T:hs-udhcpd-started" >> /tmp/newkernel.log  # timing mark (measuring only)
+ 
+ #ensure start mdnsd
+ #startprocess mdnsd 'mdnsd'

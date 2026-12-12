@@ -1,0 +1,14 @@
+--- drivers/usb/chipidea/core.c	2026-12-09 18:41:24.557523379 +0000
++++ drivers/usb/chipidea/core.c	2026-12-09 18:43:14.155130392 +0000
+@@ -740,7 +740,10 @@
+ 		 * through inputs/b_bus_req after Apple request 0x51.  Preserve
+ 		 * the vendor-kernel behaviour despite that stale DT property.
+ 		 */
+-		if (of_device_is_compatible(dev->of_node, "fsl,imx6ul-usb"))
++		/* a port using the usb-role-switch (CatPlay)
++		 * keeps the DT otg caps, so it is not forced into the OTG FSM. */
++		if (of_device_is_compatible(dev->of_node, "fsl,imx6ul-usb") &&
++		    !device_property_read_bool(dev, "usb-role-switch"))
+ 			platdata->ci_otg_caps.hnp_support = true;
+ 	}
+ 

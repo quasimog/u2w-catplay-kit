@@ -1,0 +1,35 @@
+--- a/Kernel/tools/update_flash_dump.sh	2026-12-11 15:56:43
++++ b/Kernel/tools/update_flash_dump.sh	2026-12-11 15:56:49
+@@ -310,12 +310,23 @@
+ matches = env_data.count(old)
+ if matches != 1:
+     raise SystemExit(f"expected one vendor console setting, found {matches}")
++# UBOOT_BOOTDELAY=0 removes U-Boot's 3 s serial-key countdown at every power-up.
++# Only 0 is accepted (-1 would stop autoboot).
++import os
++bootdelay = os.environ.get("UBOOT_BOOTDELAY", "")
++if bootdelay not in ("", "0"):
++    raise SystemExit("UBOOT_BOOTDELAY may only be 0")
++bootdelay_matches = 0
+ entries = []
+ mtdparts_matches = 0
+ for entry in env_data.split(b"\0"):
+     if not entry:
+         break
+     entry = entry.replace(old, new)
++    if bootdelay and entry.startswith(b"bootdelay="):
++        print(f"  replacing {entry.decode()} -> bootdelay={bootdelay}")
++        entry = b"bootdelay=" + bootdelay.encode()
++        bootdelay_matches += 1
+     if console_mode in ("ram", "dual", "debug"):
+         # Recovery images must show the normal kernel boot log.  Debug mode
+         # additionally overrides the kernel's normal console log level.
+@@ -331,6 +342,8 @@
+             mtdparts_matches += 1
+             print(f"  MTD master in bootargs is already {mtdparts_device}")
+     entries.append(entry)
++if bootdelay and bootdelay_matches != 1:
++    raise SystemExit(f"expected one bootdelay setting, found {bootdelay_matches}")
+ if mtdparts_device and mtdparts_matches != 1:
+     raise SystemExit(
+         f"expected one legacy MTD master in U-Boot environment, found {mtdparts_matches}"

@@ -1,0 +1,109 @@
+From ca3b9c619c3736b19ec5d519c6c9109f373db75f Mon Sep 17 00:00:00 2001
+From: Trai Guzie <trai@barnoneweddings.com>
+Date: Fri, 11 Dec 2026 18:02:45 -0500
+Subject: [PATCH] kit: BattleCat pairing layout, screen render tool, cache
+ kit-v2
+
+---
+ c2a/catplay_c2a/src/lib.rs           |  2 +-
+ c2a/catplay_c2a/src/main.rs          |  3 +++
+ c2a/catplay_c2a/src/ui/pulse_loop.rs | 29 ++++++++++++++++++++++++++++
+ c2a/catplay_c2a/src/ui/ui_state.rs   |  4 ++--
+ 4 files changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/c2a/catplay_c2a/src/lib.rs b/c2a/catplay_c2a/src/lib.rs
+index 466062f..b680fac 100644
+--- a/c2a/catplay_c2a/src/lib.rs
++++ b/c2a/catplay_c2a/src/lib.rs
+@@ -12,7 +12,7 @@ mod ui;
+ pub mod audiov2;
+ 
+ pub use config::*;
+-pub use ui::bc_encode_loop_cli;
++pub use ui::{bc_encode_loop_cli, bc_render_ui_cli};
+ pub use cp_output_manager::*;
+ pub use homekit_manager::*;
+ pub use main_init::*;
+diff --git a/c2a/catplay_c2a/src/main.rs b/c2a/catplay_c2a/src/main.rs
+index dc6aa1e..4cbf05b 100644
+--- a/c2a/catplay_c2a/src/main.rs
++++ b/c2a/catplay_c2a/src/main.rs
+@@ -48,6 +48,9 @@ async fn main() {
+     if args.get(1).map(String::as_str) == Some("--bc-encode-loop") {
+         exit(catplay_c2a::bc_encode_loop_cli(&args[2..]));
+     }
++    if args.get(1).map(String::as_str) == Some("--bc-render-ui") {
++        exit(catplay_c2a::bc_render_ui_cli(&args[2..]));
++    }
+ 
+     println!("Booting!!");
+     setup_prod_logger();
+diff --git a/c2a/catplay_c2a/src/ui/pulse_loop.rs b/c2a/catplay_c2a/src/ui/pulse_loop.rs
+index 64ed28e..86e71c9 100644
+--- a/c2a/catplay_c2a/src/ui/pulse_loop.rs
++++ b/c2a/catplay_c2a/src/ui/pulse_loop.rs
+@@ -15,6 +15,7 @@ use bytes::BytesMut;
+ use catplay_carplay::video::{AvccConfig, AvccConfigExtended, EncodedVideoFrame, NalChunk, Pts};
+ use catplay_fb::{H264Encoder, X264FrameBuffer, bc_decode_jpeg_rgba};
+ use log::{info, warn};
++use super::{UiRenderer, UiState};
+ 
+ const MAGIC: &[u8; 8] = b"BCLOOP01";
+ pub const PULSE_LOOP_FILE: &str = "catplay_pulse.loop";
+@@ -251,3 +252,31 @@ fn encode_loop(args: &[String]) -> Result<String, String> {
+         frames[0].len()
+     ))
+ }
++
++/// `catplay_c2a --bc-render-ui <wait|pair> <out.png> <width> <height> <dpi>`: draw one UI screen exactly as CatPlay
++/// sends it to the car (same renderer, assets and DPI scaling) and save it as an image. Returns the exit code.
++pub fn bc_render_ui_cli(args: &[String]) -> i32 {
++    let run = || -> Result<(), String> {
++        let [which, out, w, h, dpi] = args else {
++            return Err("usage: --bc-render-ui <wait|pair> <out.png> <width> <height> <dpi>".into());
++        };
++        let state = match which.as_str() {
++            "wait" => UiState::WaitingForConnection,
++            "pair" => UiState::Pairing { device: "iPhone".into(), pin: "123456".into() },
++            _ => return Err("screen must be wait or pair".into()),
++        };
++        let p = |s: &String| s.parse::<f32>().map_err(|_| format!("bad number {s}"));
++        let mut r = UiRenderer::new(p(w)? as i32, p(h)? as i32, 30, p(dpi)?, None).map_err(|e| format!("{e:?}"))?;
++        r.update(state).map_err(|e| format!("{e:?}"))?;
++        r.export_img_to_disk(out.into()).map_err(|e| format!("{e:?}"))?;
++        eprintln!("wrote {out}");
++        Ok(())
++    };
++    match run() {
++        Ok(()) => 0,
++        Err(e) => {
++            eprintln!("{e}");
++            1
++        }
++    }
++}
+diff --git a/c2a/catplay_c2a/src/ui/ui_state.rs b/c2a/catplay_c2a/src/ui/ui_state.rs
+index f81a74f..2f1ffaa 100644
+--- a/c2a/catplay_c2a/src/ui/ui_state.rs
++++ b/c2a/catplay_c2a/src/ui/ui_state.rs
+@@ -6,7 +6,7 @@ use std::fmt::{Display, Formatter};
+ const ASSET_WAIT: &[u8] = include_bytes!("../../assets/kit_wait.jpg");
+ const ASSET_PAIR: &[u8] = include_bytes!("../../assets/kit_pair.jpg");
+ const ASSET_FONT: &[u8] = include_bytes!("../../assets/Exo2-Light.otf");
+-const CACHE_VERSION: &str = "kit-v1"; // a new version makes CatPlay redraw its saved copy once
++const CACHE_VERSION: &str = "kit-v2"; // a new version makes CatPlay redraw its saved copy once
+ 
+ const ASSET_OPS: [RenderOp; 3] = [
+     RenderOp::LoadAssetConst { id: "wait", buf: ASSET_WAIT, asset_type: AssetType::Image },
+@@ -81,7 +81,7 @@ impl UiState {
+             UiState::Pairing { device: _, pin } => vec![
+                 RenderOp::SetBackground { rgba: BG_COLOR },
+                 RenderOp::BlitAsset { id: "pair".into(), rect: FULL },
+-                line(pin.clone(), 0.88, 40.0, 0x0042BE6E),
++                line(pin.clone(), 0.65, 30.0, 0x0042BE6E),
+             ],
+         };
+         if !screen.is_empty() {
+-- 
+2.56.0
+

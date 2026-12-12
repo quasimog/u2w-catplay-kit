@@ -1,0 +1,43 @@
+From d6be636599544fe15d6d4dbb2951b8e82d398a2e Mon Sep 17 00:00:00 2001
+From: Trai Guzie <32350372+quasimog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:19:51 -0500
+Subject: [PATCH 1/8] carplay_tx: keep sending /feedback when the car offers
+ UDP keep-alive
+
+A Jeep Wrangler head unit advertises keepAliveLowPower and a
+UDP keep-alive port, but closes the RTSP session ~30 s after it starts
+unless it also receives /feedback. iPhones send /feedback every 2 s, so do
+the same regardless of the keep-alive port.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/carplay_tx/transmitter_impl.rs                | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/carplay/catplay_carplay/src/carplay_tx/transmitter_impl.rs b/carplay/catplay_carplay/src/carplay_tx/transmitter_impl.rs
+index 9972f23..e98f69e 100644
+--- a/carplay/catplay_carplay/src/carplay_tx/transmitter_impl.rs
++++ b/carplay/catplay_carplay/src/carplay_tx/transmitter_impl.rs
+@@ -86,17 +86,16 @@ impl Default for MediaStreams {
+ impl AirPlayTransmitterImpl {
+     const TCP_CONN_TIMEOUT_SCREEN: Duration = Duration::from_millis(2000);
+     const ACTIVE_FEEDBACK_INTERVAL: Duration = Duration::from_secs(1);
+-    const IDLE_FEEDBACK_INTERVAL: Duration = Duration::from_secs(10);
++    // iPhones send /feedback every 2 s; some head units drop the session when it stays quiet longer.
++    const IDLE_FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
+ 
+     pub fn new(streams: AirPlayTransmitterBootstrapStreams) -> Self {
+         let (teardown_queue_tx, teardown_queue) = mpsc::unbounded();
+ 
+         let now = Instant::now();
+-        let next_feedback = if streams.keep_alive.is_some() {
+-            Deadline::Never
+-        } else {
+-            Deadline::SleepUntil(now + Self::IDLE_FEEDBACK_INTERVAL)
+-        };
++        // Keep sending /feedback even when the car offers a UDP keep-alive port: a Jeep Wrangler
++        // (Uconnect, QNX) closes the RTSP session after ~30 s when it only receives the UDP keep-alives.
++        let next_feedback = Deadline::SleepUntil(now + Self::IDLE_FEEDBACK_INTERVAL);
+         Self {
+             streams,
+             media: MediaStreams::default(),

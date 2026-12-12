@@ -1,0 +1,69 @@
+--- a/script/init_bluetooth_wifi.sh	2026-12-11 15:48:24
++++ b/script/init_bluetooth_wifi.sh	2026-12-11 15:48:24
+@@ -8,7 +8,7 @@
+ ########################
+ #!/bin/bash
+ 
+-sdioCardID=`cat /sys/bus/sdio/devices/mmc0:0001:1/device`
++read sdioCardID < /sys/bus/sdio/devices/mmc0:0001:1/device  # 3.1 speed: built-in read
+ echo "BT WIFI Card Device ID: $sdioCardID"
+ 
+ test -e /usr/sbin/wpa_supplicant && supportStaMode=1 || supportStaMode=0
+@@ -44,14 +44,33 @@
+ 		fi
+ 		rm -rf /lib/firmware/bcm/4335
+ 	fi
++read _u _r < /proc/uptime; echo "${_u}s T:bcm-untar" >> /tmp/newkernel.log
+ 	tar -xvf /lib/firmware/bcm/bcm4354_ko.tar.gz -C /tmp
++read _u _r < /proc/uptime; echo "${_u}s T:bcm-untar-done" >> /tmp/newkernel.log
++	# step11: start Bluetooth now, while the Wi-Fi driver loads (2025 vendor order). Its address comes from /script/bt_addr.
++	if [ -s /script/bt_addr ]; then /script/attach_bluetooth.sh & s11bt=1; fi
+ 	#insmod Wi-Fi module Driver
+ 	if [ $supportStaMode -eq 1 ]; then
+ 		test -e /tmp/bcmdhd.ko && insmod /tmp/bcmdhd.ko firmware_path=/lib/firmware/bcm/$bcmWiFiFirmware nvram_path=/lib/firmware/bcm/$bcmWiFiConfig iface_name=sta op_mode=5
+ 		ifconfig sta0 up;sleep 0.1;set_wifi_mac sta0
+ 	else
+-		test -e /tmp/bcmdhd.ko && insmod /tmp/bcmdhd.ko firmware_path=/lib/firmware/bcm/$bcmWiFiFirmware nvram_path=/lib/firmware/bcm/$bcmWiFiConfig
+-		ifconfig wlan0 up;sleep 0.1;set_wifi_mac
++		# newkernel: open Broadcom driver; firmware /lib/firmware/brcm/brcmfmac4335-sdio.{bin,txt} = links to the bcm files above
++read _u _r < /proc/uptime; echo "${_u}s T:modprobe" >> /tmp/newkernel.log
++		modprobe brcmfmac; nkw=0; while [ ! -e /sys/class/net/wlan0 ] && [ $nkw -lt 100 ]; do sleep 0.1; nkw=$((nkw + 1)); done
++		read _u _r < /proc/uptime; echo "${_u%.*}s brcmfmac: wlan0 $(test -e /sys/class/net/wlan0 && echo up || echo MISSING) after $nkw checks" >> /tmp/newkernel.log
++		read _u _r < /proc/uptime; echo "${_u}s T:wlan0-seen" >> /tmp/newkernel.log
++		# : give wlan0 its saved address (/script/wifi_addr, same as set_wifi_mac makes from the chip's
++		# fuses) while it is still down. Faster than up/sleep/set_wifi_mac (~1 s) and the address never changes
++		# under CatPlay (2.6 car test: that change cost ~5 s on the first plug-in). Old way if anything fails.
++		read wa < /script/wifi_addr 2>/dev/null  # 3.1 speed: built-in reads
++		if [ -n "$wa" ] && ip link set dev wlan0 address "$wa" && read wn < /sys/class/net/wlan0/address && [ "$wn" = "$wa" ]; then
++			read _u _r < /proc/uptime; echo "${_u%.*}s wifi address set from /script/wifi_addr" >> /tmp/newkernel.log
++		else
++			ifconfig wlan0 up;sleep 0.1;set_wifi_mac
++			# kit: first start-up on this dongle: keep the address set_wifi_mac made, for the fast path next time
++			read wa < /sys/class/net/wlan0/address 2>/dev/null && [ -n "$wa" ] && { echo "$wa" > /script/wifi_addr; sync; }
++		fi
++		read _u _r < /proc/uptime; echo "${_u}s T:set_wifi_mac-done" >> /tmp/newkernel.log
+ 		#wl vhtmode 0 # close 11ac
+ 	fi
+ elif [ "$sdioCardID" == "0x4358" ] || [ "$sdioCardID" == "0xaa31" ]; then
+@@ -94,8 +113,9 @@
+ 		(sleep 4;hostapd /etc/hostapd.conf -B;sleep 0.2;killall -q hostapd;sleep 3;/script/start_bluetooth_wifi.sh;dmesg |grep "woal_request_fw failed" && reboot)&
+ 	fi
+ fi
+-test -e /sys/bus/sdio/devices/mmc0:0001:1/device && /script/attach_bluetooth.sh &
+-cat /etc/box_product_type |grep U*2F && bluetoothDaemon -n &
++test -z "$s11bt" && test -e /sys/bus/sdio/devices/mmc0:0001:1/device && /script/attach_bluetooth.sh & # step11: skipped if Bluetooth already started
++read bpt < /etc/box_product_type; case "$bpt" in *2F*) bluetoothDaemon -n & ;; esac  # 3.1 speed: built-in check (same rule)
++read _u _r < /proc/uptime; echo "${_u}s T:btdaemon-launched" >> /tmp/newkernel.log
+ 
+ if [ $supportStaMode -eq 1 ]; then
+ 	#rm -f /var/run/wpa_supplicant/*
+@@ -111,7 +131,9 @@
+ 	test -e /script/start_adb_debug_service.sh && /script/start_adb_debug_service.sh
+ fi
+ 
++read _u _r < /proc/uptime; echo "${_u}s T:sync" >> /tmp/newkernel.log
+ sync
++read _u _r < /proc/uptime; echo "${_u}s T:sync-done" >> /tmp/newkernel.log
+ #Power LED ON
+ echo 2 > /sys/class/gpio/export;
+ echo out > /sys/class/gpio/gpio2/direction;
