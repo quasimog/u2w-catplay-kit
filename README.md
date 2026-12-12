@@ -36,17 +36,12 @@ It is for the **Carlinkit U2W hardware with a Broadcom Wi-Fi/Bluetooth chip** (i
 Realtek units (RTL8822BS/CS) should use ludwig-v's bundle directly. Other models (U2AW, U2AC, CPC200, newer
 boards) are **not** supported.
 
-**Firmware version.** The same U2W hardware has shipped with, and been updated to, many Carlinkit firmware
-versions. Which one your dongle runs today doesn't decide whether the kit works. What matters is the **dump**
-you build from: the kit keeps Carlinkit's own programs from it, and its script patches were written against
-**2023.10.31.1425**. So:
-
-- **Your dongle runs 2023.10.31.1425:** dump it and build. This is the tested path.
-- **It runs another version:** the build stops and tells you which version it found. The safest route is to
-  update the dongle to 2023.10.31.1425 with Carlinkit's own updater first, then dump it.
-- **You want to try your version anyway:** run the build with `KIT_ANY_FIRMWARE=1`. It goes ahead only if
-  every patch still fits your dump and the parts the kit needs are present, and it stops otherwise. This path
-  is **untested**. Keep your dump, and expect to need it.
+**Firmware version doesn't matter.** The same U2W hardware has shipped with, and been updated to, many
+Carlinkit firmware versions, and you don't need to change yours. The kit brings its own start-up, including
+finished copies of the few Carlinkit Wi-Fi/Bluetooth scripts it uses (these are already public in ludwig-v's
+repository). From your dump it only takes what belongs to your dongle or comes with every Broadcom firmware:
+your identity file, your hotspot name and password, the Broadcom chip firmware, and standard tools (hostapd,
+udhcpd, the Bluetooth tools). The build checks for each one and stops with a clear message if any are missing.
 
 It was developed and tested on one dongle in one car (Jeep Wrangler, Uconnect 8.4" at 988×554). Other head
 units should work with CatPlay, but they are untested with this kit. The screens are drawn at 988×554, and
@@ -115,7 +110,7 @@ works the same way.
 | CatPlay | `ba5e8fc`, with `src/catplay/*.patch` applied (`git am`) and a slim OpenSSL 3.3.1. CatPlay's own USB drivers (`g_iphone`, `iap2_*`) are built against this kernel. |
 | screens | `screens/make_screens.py` draws them from CatPlay's logo and Exo 2 font (OFL), both from your CatPlay clone. CatPlay itself encodes the bar animation (`--bc-encode-loop`, QP 26, run under qemu). |
 | Bluetooth | BlueZ 5 `bluetoothd` and `dbus-daemon` with exactly the libraries they need, from Alpine 3.21 armv7 packages (`bluetooth/fetch_alpine.py`). |
-| rootfs | `rootfs/hook.sh` runs on the root file system from your dump, inside ludwig-v's `update_flash_dump.sh`. It removes Carlinkit's CarPlay programs (`rootfs/remove.txt`), patches 5 Carlinkit scripts (`rootfs/patches`), changes setting lines only, adds `rootfs/overlay` and installs CatPlay. |
+| rootfs | `rootfs/hook.sh` runs on the root file system from your dump, inside ludwig-v's `update_flash_dump.sh`. It removes Carlinkit's CarPlay programs (`rootfs/remove.txt`), checks the dump has the parts the kit needs, sets the hotspot settings it changes (your hotspot name and password stay), adds `rootfs/overlay` (the kit's start-up, plus Carlinkit's Wi-Fi/Bluetooth scripts from 2023.10.31.1425, already edited) and installs CatPlay. |
 | image | ludwig-v's repacker with `SANITIZE_ROOTFS=0` (your identity stays), `UBOOT_BOOTDELAY=0` and the kit device tree. |
 
 ## Credits and licences

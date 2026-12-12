@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # u2w-catplay-kit: build a CatPlay firmware image for YOUR Carlinkit U2W (Broadcom BCM4335) from:
-#   - a full 16 MiB flash dump of your own dongle (made for firmware 2023.10.31.1425; KIT_ANY_FIRMWARE=1 tries others), used as the rootfs donor;
+#   - a full 16 MiB flash dump of your own dongle (any Carlinkit firmware version, Broadcom hardware), used as the rootfs donor;
 #   - your own clone of CatPlay (github.com/catplay-labs/catplay, commit ba5e8fc);
 #   - your own clone of ludwig-v's wireless-carplay-dongle-reverse-engineering (Kernel/ bundle, commit b437135).
 # Nothing from Carlinkit or CatPlay is shipped in this kit; it only holds patches, scripts and settings.
@@ -125,7 +125,7 @@ step "9/9 flash image from your dump"
 KR=$(docker run --rm -v $VOL:/v -v "$B":/b $KIMG cat /v/kernel/build/include/config/kernel.release)
 IMG="$B/out/u2w-catplay-$KIT_VERSION.bin"
 docker run --rm -v $VOL:/v -v "$B":/b -v "$KIT":/kit:ro -v "$DUMP":/dump.bin:ro \
-  -e KIT=/kit -e OUT=/b/out/catplay -e KIT_BT_NAME="${KIT_BT_NAME:-BattleCat}" -e KIT_ANY_FIRMWARE="${KIT_ANY_FIRMWARE:-0}" -e FWVER=$FWVER -e KIT_VERSION=$KIT_VERSION \
+  -e KIT=/kit -e OUT=/b/out/catplay -e KIT_BT_NAME="${KIT_BT_NAME:-BattleCat}" -e FWVER=$FWVER -e KIT_VERSION=$KIT_VERSION \
   -e ROOTFS_HOOK=/kit/rootfs/hook.sh -e REQUIRE_RTL8822_ARCHIVE=0 -e SANITIZE_ROOTFS=0 -e INSTALL_DIAGNOSTICS=0 \
   -e KERNEL_BOOT_MODULES='drivers/net/usb/cdc_ncm.ko drivers/usb/gadget/function/f_ptp.ko drivers/usb/gadget/legacy/g_iphone.ko' -e INSTALL_MODULE_TREE=1 \
   -e KERNEL_DTB=/v/kernel/build/arch/arm/boot/dts/nxp/imx/imx6ull-carlinkit-kit.dtb \

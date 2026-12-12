@@ -24,4 +24,7 @@ Exceptions (their own licences apply):
 - kernel/*.patch, kernel/*.dts, kernel/kit.config, kernel/ludwig-*.patch: GPL-2.0 (Linux kernel and
   ludwig-v's kernel port).
 - kernel/apply-bundle.py: GPL-2.0, from rctphone/carlinkit-entware.
+- rootfs/overlay/etc/init.d/rcS, rootfs/overlay/etc/udhcpd.conf and rootfs/overlay/script/{init_gpio,init_bluetooth_wifi,
+  start_bluetooth_wifi,attach_bluetooth,close_bluetooth_wifi,load_bluetooth_wifi}.sh: Carlinkit's scripts
+  (firmware 2023.10.31.1425, as also published in ludwig-v's repository), with the kit's edits.
 - src/catplay/*.patch: patches to CatPlay (catplay-labs); offered upstream under CatPlay's terms.

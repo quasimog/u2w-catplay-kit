@@ -1,5 +1,5 @@
 #!/bin/bash
-# Turns a stock Carlinkit U2W rootfs (Broadcom BCM4335, firmware 2023.10.31.1425) into the CatPlay kit rootfs.
+# Turns a stock Carlinkit U2W rootfs (Broadcom BCM4335, any firmware version) into the CatPlay kit rootfs.
 # Called by ludwig-v's update_flash_dump.sh as ROOTFS_HOOK, after the new kernel's modules are installed and
 # before mkfs.jffs2:   hook.sh <rootfs-dir> <kernel-release>
 # Needs (set by build.sh): KIT (this repo), OUT (build outputs: catplay.sqfs, btkit.sqfs, md5sums,
@@ -13,28 +13,28 @@ say() { echo "  kit: $*"; }
 die() { echo "kit hook: $*" >&2; exit 1; }
 M=$R/lib/modules/$KR
 
-# 0. the donor must be what the patches were made for
-v=$(cat "$R/etc/software_version" 2>/dev/null) || die "no /etc/software_version"
-if [ "$v" != 2023.10.31.1425 ]; then
-  [ "${KIT_ANY_FIRMWARE:-0}" = 1 ] || die "donor firmware is $v; the kit is made for 2023.10.31.1425 (set KIT_ANY_FIRMWARE=1 to try anyway, untested)"
-  say "WARNING: donor firmware is $v, not 2023.10.31.1425. Untested: continuing only if every patch fits."
-fi
-[ -s "$R/lib/firmware/bcm/fw_bcm4354a1_ag_apsta.bin" ] || die "no Broadcom Wi-Fi firmware in the donor (Realtek unit?)"
-[ -s "$R/etc/uuid_sign" ] || die "donor has no /etc/uuid_sign (use a dump of your own dongle)"
+# 0. the donor: any Carlinkit U2W firmware on Broadcom hardware. The kit brings its own start-up scripts
+#    (Carlinkit's, from 2023.10.31.1425, already edited), so it only needs these standard pieces from the dump.
+v=$(cat "$R/etc/software_version" 2>/dev/null) || die "no /etc/software_version (is this a Carlinkit dump?)"
+[ -s "$R/lib/firmware/bcm/fw_bcm4354a1_ag_apsta.bin" ] || die "no Broadcom Wi-Fi firmware in the dump (Realtek unit? use ludwig-v's bundle)"
+ls "$R"/lib/firmware/bcm/*.hcd >/dev/null 2>&1 || die "no Broadcom Bluetooth firmware (.hcd) in the dump"
+[ -s "$R/etc/uuid_sign" ] || die "dump has no /etc/uuid_sign (use a dump of your own dongle)"
+miss=""
+for f in bin/bash bin/busybox usr/sbin/hostapd usr/sbin/brcm_patchram_plus usr/sbin/hciattach etc/hostapd.conf etc/wifi_name; do
+  [ -e "$R/$f" ] || miss="$miss /$f"
+done
+for c in hciconfig udhcpd; do
+  [ -e "$R/usr/sbin/$c" ] || [ -e "$R/usr/bin/$c" ] || [ -e "$R/sbin/$c" ] || [ -e "$R/bin/$c" ] || miss="$miss $c"
+done
+[ -z "$miss" ] || die "the dump is missing parts the start-up needs:$miss"
 U0=$(md5sum "$R/etc/uuid_sign" | cut -c1-32)
 echo "$FWVER" | grep -qE '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}$' || die "bad FWVER"
 say "donor: Carlinkit $v, Broadcom"
+[ "$v" = 2023.10.31.1425 ] || say "note: tested with 2023.10.31.1425; $v has every part the kit needs"
 
 # 1. Carlinkit's CarPlay programs and what only they used (CatPlay replaces them; frees flash for CatPlay)
 while read -r f; do [ -n "$f" ] && rm -rf "${R:?}/$f"; done < "$KIT/rootfs/remove.txt"
 say "removed $(grep -c . "$KIT/rootfs/remove.txt") Carlinkit files"
-
-# 2. Carlinkit scripts: small patches (start-up speed, open Broadcom driver, saved addresses, IPv6 on)
-for p in "$KIT"/rootfs/patches/*.patch; do
-  patch -d "$R" -p1 --dry-run -s < "$p" >/dev/null || die "patch does not fit: $(basename "$p")"
-  patch -d "$R" -p1 -s --no-backup-if-mismatch < "$p"
-done
-say "patched $(ls "$KIT"/rootfs/patches/*.patch | wc -l) Carlinkit scripts"
 
 # 3. settings files: only setting lines change; your hotspot name and password stay
 python3 - "$R" <<'PY'
@@ -43,25 +43,27 @@ r = sys.argv[1]
 def edit(path, fn):
     p = r + path; s = open(p).read(); t = fn(s); open(p, 'w').write(t)
 def hostapd(s):
-    rep = [(r'(?m)^wpa_pairwise=TKIP$', 'wpa_pairwise=CCMP'), (r'(?m)^ieee80211ac=1$', '#ieee80211ac=1'),
-           (r'(?m)^require_vht=1$', 'ht_capab=[SHORT-GI-20]\n#require_vht=1')]
-    for a, b in rep:
-        s, n = re.subn(a, b, s)
-        if n != 1: sys.exit("kit hook: hostapd.conf: expected one match for " + a)
-    if re.search(r'(?m)^country_code=', s): sys.exit("kit hook: hostapd.conf has country_code (5 s delay with brcmfmac)")
-    return s + ('\n# kit: never drop the phone for a burst of missed acks; deliver queued frames every beacon\n'
+    # drop the lines the kit sets (whatever this firmware version had), then add the kit's values
+    keys = ('wpa_pairwise', 'ieee80211ac', 'require_vht', 'ht_capab', 'country_code', 'disassoc_low_ack',
+            'dtim_period', 'wmm_ac_vo_aifs', 'wmm_ac_vo_cwmin', 'wmm_ac_vo_txop_limit')
+    s = re.sub(r'(?m)^#?\s*(%s)=.*\n?' % '|'.join(keys), '', s)
+    if not re.search(r'(?m)^ssid=', s) or not re.search(r'(?m)^wpa_passphrase=', s):
+        sys.exit("kit hook: hostapd.conf has no ssid/wpa_passphrase")
+    return s.rstrip('\n') + ('\n\n# kit: WPA2-CCMP, 2.4 GHz HT20 (country_code off: 5 s delay with brcmfmac)\n'
+                'wpa_pairwise=CCMP\nht_capab=[SHORT-GI-20]\n'
+                '\n# kit: never drop the phone for a burst of missed acks; deliver queued frames every beacon\n'
                 'disassoc_low_ack=0\ndtim_period=1\n\n# kit: voice-class packets first (Carlinkit 2025 values)\n'
                 'wmm_ac_vo_aifs=1\nwmm_ac_vo_cwmin=1\nwmm_ac_vo_txop_limit=94\n')
 edit('/etc/hostapd.conf', hostapd)
 def riddle(s):
-    s2, n = re.subn(r'("UDiskPassThrough"\s*:\s*)1', r'\g<1>0', s)
-    if n != 1: sys.exit("kit hook: riddle.conf: UDiskPassThrough not found")
-    return s2
-edit('/etc/riddle.conf', riddle)
+    return re.sub(r'("UDiskPassThrough"\s*:\s*)1', r'\g<1>0', s)
+import os
+if os.path.exists(r + '/etc/riddle.conf'):
+    edit('/etc/riddle.conf', riddle)
 PY
 say "hotspot settings (CCMP, 802.11ac off, HT20, steadier links) and USB-disk pass-through off"
 
-# 4. our scripts and the status light
+# 2. our start-up (with Carlinkit's Wi-Fi/Bluetooth scripts from 2023.10.31.1425, edited) and the status light
 cp -a "$KIT/rootfs/overlay/." "$R/"
 chmod 755 "$R"/script/*.sh
 install -m 755 "$OUT/bcstatus" "$R/usr/bin/bcstatus"
