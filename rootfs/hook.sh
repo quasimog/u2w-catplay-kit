@@ -15,7 +15,10 @@ M=$R/lib/modules/$KR
 
 # 0. the donor must be what the patches were made for
 v=$(cat "$R/etc/software_version" 2>/dev/null) || die "no /etc/software_version"
-[ "$v" = 2023.10.31.1425 ] || die "donor firmware is $v; the kit needs Carlinkit U2W 2023.10.31.1425"
+if [ "$v" != 2023.10.31.1425 ]; then
+  [ "${KIT_ANY_FIRMWARE:-0}" = 1 ] || die "donor firmware is $v; the kit is made for 2023.10.31.1425 (set KIT_ANY_FIRMWARE=1 to try anyway, untested)"
+  say "WARNING: donor firmware is $v, not 2023.10.31.1425. Untested: continuing only if every patch fits."
+fi
 [ -s "$R/lib/firmware/bcm/fw_bcm4354a1_ag_apsta.bin" ] || die "no Broadcom Wi-Fi firmware in the donor (Realtek unit?)"
 [ -s "$R/etc/uuid_sign" ] || die "donor has no /etc/uuid_sign (use a dump of your own dongle)"
 U0=$(md5sum "$R/etc/uuid_sign" | cut -c1-32)

@@ -32,9 +32,21 @@ Bluetooth pairing, hotspot name and password) come from your dump and stay as th
 
 ## Will it work on my dongle?
 
-It is only for a **Carlinkit U2W with a Broadcom chip running Carlinkit firmware 2023.10.31.1425**. The build
-checks this and stops if your dump doesn't match. Realtek (RTL8822BS) units should use ludwig-v's bundle
-directly. Other models (U2AW, U2AC, CPC200, newer boards) are **not** supported.
+It is for the **Carlinkit U2W hardware with a Broadcom Wi-Fi/Bluetooth chip** (i.MX6ULL board, BCM4335).
+Realtek units (RTL8822BS/CS) should use ludwig-v's bundle directly. Other models (U2AW, U2AC, CPC200, newer
+boards) are **not** supported.
+
+**Firmware version.** The same U2W hardware has shipped with, and been updated to, many Carlinkit firmware
+versions. Which one your dongle runs today doesn't decide whether the kit works. What matters is the **dump**
+you build from: the kit keeps Carlinkit's own programs from it, and its script patches were written against
+**2023.10.31.1425**. So:
+
+- **Your dongle runs 2023.10.31.1425:** dump it and build. This is the tested path.
+- **It runs another version:** the build stops and tells you which version it found. The safest route is to
+  update the dongle to 2023.10.31.1425 with Carlinkit's own updater first, then dump it.
+- **You want to try your version anyway:** run the build with `KIT_ANY_FIRMWARE=1`. It goes ahead only if
+  every patch still fits your dump and the parts the kit needs are present, and it stops otherwise. This path
+  is **untested**. Keep your dump, and expect to need it.
 
 It was developed and tested on one dongle in one car (Jeep Wrangler, Uconnect 8.4" at 988×554). Other head
 units should work with CatPlay, but they are untested with this kit. The screens are drawn at 988×554, and
